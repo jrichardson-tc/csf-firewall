@@ -71,6 +71,27 @@ my (
 
 my $ipv4reg = ConfigServer::Config->ipv4reg;
 my $ipv6reg = ConfigServer::Config->ipv6reg;
+
+# #
+#	Server Check › Report
+#
+#	NOTE: the `sub report` header below was dropped by upstream commit 332a26cde
+#	("re-add missing refactored vars"), leaving the body dangling and the module
+#	unable to compile. Restored here unchanged from commit 79ccaba65.
+# #
+
+sub report
+{
+	$verbose 		= shift;
+	my $config 		= ConfigServer::Config->loadconfig();
+	%config 		= $config->config();
+	$cleanreg		= ConfigServer::Slurp->cleanreg;
+	$| = 1;
+
+	# #
+	#	Server Check › Report › Webmin
+	# #
+
 	if ( defined $ENV{WEBMIN_VAR} and defined $ENV{WEBMIN_CONFIG} )
 	{
 		$config{GENERIC} = 1;
@@ -737,6 +758,17 @@ sub services_disable_automatic
 	return (\@disabled, \@failed);
 }
 
+# #
+#	ServerCheck.pm › Server › Check
+#
+#	NOTE: this `sub servercheck` header (and its addtitle call) was dropped by
+#	upstream commit 209005481 when `services_disable_automatic` was added.
+#	Restored unchanged from commit 7cb7cad0d.
+# #
+
+sub servercheck
+{
+	&addtitle("Server Check");
 	my $status = 0;
 
 	my ($dev,$ino,$mode,$nlink,$uid,$gid,$rdev,$size,$atime,$mtime,$ctime,$blksize,$blocks) = stat("/tmp");
