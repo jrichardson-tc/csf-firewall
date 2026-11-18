@@ -56,6 +56,7 @@ use IPC::Open3;
 use ConfigServer::Slurp qw( );
 use ConfigServer::JSON qw( );
 use ConfigServer::Perl::URI qw( );
+use ConfigServer::Firewall;
 
 # #
 #	Config › Declare › Export
@@ -218,6 +219,23 @@ sub loadconfig
 		$configsetting{$name}   = 1;
 	}
 
+	# #
+	#	Firewall › Backend
+	#
+	#	FIREWALL_BACKEND selects iptables (default) or nft. A missing / empty
+	#	value means iptables so csf.conf files that pre-date the option keep
+	#	working. Everything below that only makes sense for iptables is skipped
+	#	for other backends via $ipt_backend.
+	# #
+
+	my $backend = ConfigServer::Firewall->normalize( $config{FIREWALL_BACKEND} );
+	if ( !defined $backend )
+	{
+		croak "*Error* Invalid FIREWALL_BACKEND [$config{FIREWALL_BACKEND}] in /etc/csf/csf.conf, must be one of: " . join( ', ', ConfigServer::Firewall->backends );
+	}
+	$config{FIREWALL_BACKEND} 	= $backend;
+	my $ipt_backend 			= ( $backend eq 'iptables' ) ? 1 : 0;
+
 	if ( $config{LF_IPSET} )
 	{
 		if ( !$config{LF_IPSET_HASHSIZE} )
@@ -238,9 +256,14 @@ sub loadconfig
 		$config{USE_FTPHELPER} = 0;
 	}
 
-	if ( $config{IPTABLES} eq "" or !( -x $config{IPTABLES} ) )
+	if ( $ipt_backend and ( $config{IPTABLES} eq "" or !( -x $config{IPTABLES} ) ) )
 	{
 		croak "*Error* The path to iptables is either not set or incorrect for IPTABLES [$config{IPTABLES}] in /etc/csf/csf.conf";
+	}
+
+	if ( $backend eq 'nft' and ( $config{NFT} eq "" or !( -x $config{NFT} ) ) )
+	{
+		croak "*Error* The path to nft is either not set or incorrect for NFT [$config{NFT}] in /etc/csf/csf.conf";
 	}
 
 	if ( -e "/proc/sys/net/netfilter/nf_conntrack_helper" and !$config{USE_FTPHELPER} )
@@ -256,13 +279,18 @@ sub loadconfig
 		}
 	}
 
-	if ( $config{WAITLOCK} )
+	if ( $ipt_backend and $config{WAITLOCK} )
 	{
 		$config{IPTABLESWAIT} = "--wait";
 	}
 
-	my @results = &systemcmd( "$config{IPTABLES} $config{IPTABLESWAIT} --version" );
-	if ( $results[0] =~ /iptables v(\d+\.\d+\.\d+)/ )
+	my @results = $ipt_backend ? &systemcmd( "$config{IPTABLES} $config{IPTABLESWAIT} --version" ) : ( );
+	if ( !$ipt_backend )
+	{
+		# nft: no iptables version to detect, and nft needs no --wait lock option
+		$config{WAITLOCK} = 0;
+	}
+	elsif ( $results[0] =~ /iptables v(\d+\.\d+\.\d+)/ )
 	{
 		$version = $1;
 
@@ -355,7 +383,7 @@ sub loadconfig
 		}
 	}
 
-	if ($config{DROP_OUT} ne "DROP")
+	if ($ipt_backend and $config{DROP_OUT} ne "DROP")
 	{
 		my @data = &systemcmd("$config{IPTABLES} $config{IPTABLESWAIT} -N TESTDENY");
 		unless ($data[0] =~ /^iptables/)
@@ -379,8 +407,13 @@ sub loadconfig
     #   Set RAW to 1 when the PREROUTING chain can be read.
     # #
 
-	my @raw = &systemcmd( "$config{IPTABLES} $config{IPTABLESWAIT} -L PREROUTING -t raw" );
-	if ( $raw[ 0 ] =~ /^Chain PREROUTING/ )
+	my @raw = $ipt_backend ? &systemcmd( "$config{IPTABLES} $config{IPTABLESWAIT} -L PREROUTING -t raw" ) : ( );
+	if ( !$ipt_backend )
+	{
+		# nft: a raw-priority hook is always available
+		$config{RAW} = 1
+	}
+	elsif ( $raw[ 0 ] =~ /^Chain PREROUTING/ )
     {
         $config{RAW} = 1
     }
@@ -396,8 +429,12 @@ sub loadconfig
     #   Set MANGLE to 1 when the PREROUTING chain can be read.
     # #
 
-	my @mangle = &systemcmd( "$config{IPTABLES} $config{IPTABLESWAIT} -L PREROUTING -t mangle" );
-	if ( $mangle[0] =~ /^Chain PREROUTING/ )
+	my @mangle = $ipt_backend ? &systemcmd( "$config{IPTABLES} $config{IPTABLESWAIT} -L PREROUTING -t mangle" ) : ( );
+	if ( !$ipt_backend )
+	{
+		$config{MANGLE} = 1
+	}
+	elsif ( $mangle[0] =~ /^Chain PREROUTING/ )
     {
         $config{MANGLE} = 1
     }
@@ -415,7 +452,28 @@ sub loadconfig
     #   version was successfully detected.
     # #
 
-	if ( $config{IPV6} and -x $config{IP6TABLES} and $version )
+	if ( !$ipt_backend )
+	{
+		# #
+		#	nft › IPv6
+		#
+		#	nftables handles both families in one binary and every feature
+		#	csf uses is available, so there are no ip6tables version or table
+		#	probes: each *6 option simply follows its IPv4 counterpart.
+		# #
+
+		if ( $config{IPV6} )
+		{
+			if ( $config{PORTFLOOD} ) 		{ $config{PORTFLOOD6} = 1 }
+			if ( $config{CONNLIMIT} ) 		{ $config{CONNLIMIT6} = 1 }
+			if ( $config{MESSENGER} ) 		{ $config{MESSENGER6} = 1 }
+			if ( $config{SMTP_REDIRECT} ) 	{ $config{SMTP_REDIRECT6} = 1 }
+			$config{NAT6} 		= 1;
+			$config{RAW6} 		= 1;
+			$config{MANGLE6} 	= 1;
+		}
+	}
+	elsif ( $config{IPV6} and -x $config{IP6TABLES} and $version )
 	{
         # #
         #   iptables › Version › < 1.3.5
@@ -534,7 +592,7 @@ sub loadconfig
 		$config{DROP_IP_LOGGING} = 0;
 	}
 
-	if ( $config{FASTSTART} )
+	if ( $ipt_backend and $config{FASTSTART} )
 	{
 		unless ( -x $config{IPTABLES_RESTORE} )
 		{
@@ -667,8 +725,13 @@ sub loadconfig
 		}
 	}
 
-	my @ipdata = &systemcmd( "$config{IPTABLES} $config{IPTABLESWAIT} -t nat -L POSTROUTING -nv" );
-	if ( $ipdata[0] =~ /^Chain POSTROUTING/ )
+	my @ipdata = $ipt_backend ? &systemcmd( "$config{IPTABLES} $config{IPTABLESWAIT} -t nat -L POSTROUTING -nv" ) : ( );
+	if ( !$ipt_backend )
+	{
+		# nft: nat hooks are always available
+		$config{NAT} = 1;
+	}
+	elsif ( $ipdata[0] =~ /^Chain POSTROUTING/ )
 	{
 		$config{NAT} = 1;
 	}

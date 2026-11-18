@@ -35,6 +35,7 @@ use IPC::Open3;
 use Net::CIDR::Lite;
 use Socket;
 use ConfigServer::Config;
+use ConfigServer::Firewall;
 use ConfigServer::Slurp qw(slurp);
 use ConfigServer::CheckIP qw(checkip cccheckip);
 use ConfigServer::Ports;
@@ -51,10 +52,16 @@ use ConfigServer::LookUpIP qw(iplookup);
 
 umask( 0177 );
 
-our ( 
-	$IPTABLESLOCK,
+our (
 	$CSFLOCKFILE
 );
+
+# #
+#	Firewall backend (ConfigServer::Firewall), selected by FIREWALL_BACKEND in
+#	csf.conf. Created in load_config().
+# #
+
+our $fw;
 
 our (
 	$debug, 		$verbose, 		$version, 			$logintarget, 		$noowner, 		$warning, 		$accept, 	$ipscidr,
@@ -563,6 +570,7 @@ sub load_config
 	$ipv4reg 			= $config->ipv4reg;
 	$ipv6reg 			= $config->ipv6reg;
 	$warning 			.= $config->{warning};
+	$fw 				= ConfigServer::Firewall->new( \%config );
 
 	if ( $config{CLUSTER_SENDTO} or $config{CLUSTER_RECVFROM} )
 	{
@@ -746,6 +754,7 @@ sub load_config
 		CURL             	=> { pkg => "curl" },
 		WGET             	=> { pkg => "wget" },
 		IPSET            	=> { pkg => "ipset" },
+		NFT              	=> { pkg => "nftables" },
 		IFCONFIG         	=> { pkg => "net-tools" },
 		NETSTAT          	=> { pkg => "net-tools" },
 		IP6TABLES        	=> { pkg => "iptables" },
@@ -759,7 +768,6 @@ sub load_config
 	# #
 
 	my @binaries = (
-		"IPTABLES", 	"IPTABLES_SAVE", 	"IPTABLES_RESTORE",
 		"MODPROBE", 	"SENDMAIL", 		"PS",
 		"VMSTAT", 		"LS", 				"MD5SUM",
 		"TAR", 			"CHATTR", 			"UNZIP",
@@ -767,8 +775,20 @@ sub load_config
 		"GREP", 		"HOST"
 	);
 
-	if ( $config{IPV6} ) 								{ push @binaries, ( "IP6TABLES", "IP6TABLES_SAVE", "IP6TABLES_RESTORE" ) }
-	if ( $config{LF_IPSET} ) 							{ push @binaries, ( "IPSET" ) }
+	# #
+	#	Binaries › Firewall backend
+	# #
+
+	if ( $fw->name eq 'iptables' )
+	{
+		unshift @binaries, ( "IPTABLES", "IPTABLES_SAVE", "IPTABLES_RESTORE" );
+		if ( $config{IPV6} ) 							{ push @binaries, ( "IP6TABLES", "IP6TABLES_SAVE", "IP6TABLES_RESTORE" ) }
+		if ( $config{LF_IPSET} ) 						{ push @binaries, ( "IPSET" ) }
+	}
+	else
+	{
+		unshift @binaries, ( "NFT" );
+	}
 	if ( ConfigServer::Service::type() eq "systemd" ) 	{ push @binaries, ( "SYSTEMCTL" ) }
 
 	my $hit = 0;
@@ -1010,7 +1030,7 @@ sub doinitup
 		&modprobe;
 		if (-e "/var/lib/csf/csf.4.saved") {
 			if ($config{LF_IPSET}) {
-				if (-x $config{IPSET}) {
+				if ($fw->set_available) {
 					print "(restoring ipsets) ";
 
 					open (my $IN, "<", "/var/lib/csf/csf.4.ipsets");
@@ -1018,13 +1038,7 @@ sub doinitup
 					my @data = <$IN>;
 					close ($IN);
 					chomp @data;
-					my ($childin, $childout);
-					my $cmdpid = open3($childin, $childout, $childout, $config{IPSET},"restore");
-					print $childin join("\n",@data)."\n";
-					close $childin;
-					my @results = <$childout>;
-					waitpid ($cmdpid, 0);
-					chomp @results;
+					$fw->set_load(\@data);
 
 					unlink "/var/lib/csf/csf.4.ipsets";
 				}
@@ -1036,13 +1050,7 @@ sub doinitup
 			my @data = <$IN>;
 			close ($IN);
 			chomp @data;
-			my ($childin, $childout);
-			my $cmdpid = open3($childin, $childout, $childout, $config{IPTABLES_RESTORE});
-			print $childin join("\n",@data)."\n";
-			close $childin;
-			my @results = <$childout>;
-			waitpid ($cmdpid, 0);
-			chomp @results;
+			$fw->restore(4,\@data);
 
 			unlink "/var/lib/csf/csf.4.saved";
 		} else {
@@ -1059,13 +1067,7 @@ sub doinitup
 				my @data = <$IN>;
 				close ($IN);
 				chomp @data;
-				my ($childin, $childout);
-				my $cmdpid = open3($childin, $childout, $childout, $config{IP6TABLES_RESTORE});
-				print $childin join("\n",@data)."\n";
-				close $childin;
-				my @results = <$childout>;
-				waitpid ($cmdpid, 0);
-				chomp @results;
+				$fw->restore(6,\@data);
 
 				unlink "/var/lib/csf/csf.6.saved";
 			} else {
@@ -1086,31 +1088,21 @@ sub doinitdown
 {
 	if ($config{FASTSTART})
 	{
-		if (-x $config{IPTABLES_SAVE})
+		if ($fw->can_save(4))
 		{
 			print "(saving iptables) ";
 
-			my ($childin, $childout);
-			my $cmdpid = open3($childin, $childout, $childout, $config{IPTABLES_SAVE});
-			close $childin;
-			my @results = <$childout>;
-			waitpid ($cmdpid, 0);
-			chomp @results;
+			my @results = $fw->save(4);
 			open (my $OUT, ">", "/var/lib/csf/csf.4.saved");
 			flock ($OUT, LOCK_EX);
 			print $OUT join("\n",@results)."\n";
 			close ($OUT);
 
 			if ($config{LF_IPSET}) {
-				if (-x $config{IPSET}) {
+				if ($fw->set_available) {
 					print "(saving ipsets) ";
 
-					my ($childin, $childout);
-					my $cmdpid = open3($childin, $childout, $childout, $config{IPSET}, "save");
-					close $childin;
-					my @results = <$childout>;
-					waitpid ($cmdpid, 0);
-					chomp @results;
+					my @results = $fw->set_save;
 					open (my $OUT, ">", "/var/lib/csf/csf.4.ipsets");
 					flock ($OUT, LOCK_EX);
 					print $OUT join("\n",@results)."\n";
@@ -1119,15 +1111,10 @@ sub doinitdown
 			}
 		}
 
-		if ($config{IPV6} and -x $config{IP6TABLES_SAVE}) {
+		if ($config{IPV6} and $fw->can_save(6)) {
 			print "(saving ip6tables) ";
 
-			my ($childin, $childout);
-			my $cmdpid = open3($childin, $childout, $childout, $config{IP6TABLES_SAVE});
-			close $childin;
-			my @results = <$childout>;
-			waitpid ($cmdpid, 0);
-			chomp @results;
+			my @results = $fw->save(6);
 			open (my $OUT, ">", "/var/lib/csf/csf.6.saved");
 			flock ($OUT, LOCK_EX);
 			print $OUT join("\n",@results)."\n";
@@ -1461,6 +1448,8 @@ sub lfdstart
 # start dostop
 sub dostop
 {
+	&backend_guard if !$fw->implemented;
+
 	log_info( "Flushing firewall rules${end}" );
 
 	my $restart = shift;
@@ -1527,6 +1516,8 @@ sub dostop
 ###############################################################################
 # start dostart
 sub dostart {
+	&backend_guard if !$fw->implemented;
+
 	if (ConfigServer::Service::type() eq "systemd") {
 		my ($childin, $childout);
 		my $cmdpid = open3($childin, $childout, $childout, $config{SYSTEMCTL},"is-active","firewalld");
@@ -7158,7 +7149,18 @@ sub syscommand
 
 	if ( $command =~ /^($config{IPTABLES}|$config{IP6TABLES})/ )
 	{
-		$iptableslock = 1
+		$iptableslock = 1;
+
+		# #
+		#	Backend seam
+		#
+		#	Rules are still generated in iptables syntax. For a non-iptables
+		#	backend that is not finished yet, refuse cleanly instead of running
+		#	iptables against a server that is meant to be using something else.
+		#	Phase 2 replaces this with $fw->rule() for the nft translator.
+		# #
+
+		&backend_guard if !$fw->implemented;
 	}
 
 	if ($faststart)
@@ -7335,19 +7337,29 @@ sub syscommand
 
 # end syscommand
 ###############################################################################
+# start backend_guard
+#
+#	Refuse to manage the firewall with a backend that is not finished.
+#
+#	This deliberately does NOT call error(): error() flushes the iptables
+#	ruleset and writes /etc/csf/csf.error (which stops lfd). If someone sets
+#	FIREWALL_BACKEND = "nft" on a server that is still running an iptables
+#	firewall, the correct outcome is "nothing happened", not a wiped firewall.
+sub backend_guard {
+	print "csf: *Error* FIREWALL_BACKEND = \"$config{FIREWALL_BACKEND}\" (" . $fw->label . ") is under development and cannot manage the firewall yet.\n";
+	print "csf: Set FIREWALL_BACKEND = \"iptables\" in /etc/csf/csf.conf. No firewall changes were made.\n";
+	exit 1;
+}
+# end backend_guard
+###############################################################################
 # start iptableslock
 sub iptableslock {
 	my $lock = shift;
 	my $iptablesx = shift;
 	if ($lock eq "lock") {
-		sysopen ($IPTABLESLOCK, "/var/lib/csf/lock/command.lock", O_RDWR | O_CREAT);
-		flock ($IPTABLESLOCK, LOCK_EX);
-		autoflush $IPTABLESLOCK 1;
-		seek ($IPTABLESLOCK, 0, 0);
-		truncate ($IPTABLESLOCK, 0);
-		print $IPTABLESLOCK $$;
+		$fw->lock;
 	} else {
-		close ($IPTABLESLOCK);
+		$fw->unlock;
 	}
 	return;
 }
@@ -7419,14 +7431,7 @@ sub faststart
 		if ($status) {&error(__LINE__,$status)}
 		if ($config{DEBUG} >= 2) {print join("\n",@faststart4)."\n"};
 		&iptableslock("lock");
-		my ($childin, $childout);
-		my $cmdpid = open3($childin, $childout, $childout, "$config{IPTABLES_RESTORE} $config{IPTABLESWAIT} -n");
-		print $childin "*filter\n".join("\n",@faststart4)."\nCOMMIT\n";
-		close $childin;
-		my @results = <$childout>;
-		waitpid ($cmdpid, 0);
-		chomp @results;
-		if ($results[0] =~ /# Warning: iptables-legacy tables present/) {shift @results}
+		my @results = $fw->restore_batch(4,'filter',\@faststart4);
 		if ($results[0] =~ /^(iptables|ip6tables|xtables|Bad|Another)/) {
 			my $cmd;
 			if ($results[1] =~ /^Error occurred at line: (\d+)$/) {$cmd = $faststart4[$1 - 1]}
@@ -7451,17 +7456,10 @@ sub faststart
 		if ($status) {&error(__LINE__,$status)}
 		if ($config{DEBUG} >= 2) {print join("\n",@faststart4nat)."\n"};
 		&iptableslock("lock");
-		my ($childin, $childout);
-		my $cmdpid = open3($childin, $childout, $childout, "$config{IPTABLES_RESTORE} $config{IPTABLESWAIT} -n");
-		print $childin "*nat\n".join("\n",@faststart4nat)."\nCOMMIT\n";
-		close $childin;
-		my @results = <$childout>;
-		waitpid ($cmdpid, 0);
-		chomp @results;
-		if ($results[0] =~ /# Warning: iptables-legacy tables present/) {shift @results}
+		my @results = $fw->restore_batch(4,'nat',\@faststart4nat);
 		if ($results[0] =~ /^(iptables|ip6tables|xtables|Bad|Another)/) {
 			my $cmd;
-			if ($results[1] =~ /^Error occurred at line: (\d+)$/) {$cmd = $faststart4[$1 - 1]}
+			if ($results[1] =~ /^Error occurred at line: (\d+)$/) {$cmd = $faststart4nat[$1 - 1]}
 			&error(__LINE__,"FASTSTART: ($text IPv4nat) [$cmd] [$results[0]]. Try restarting csf with FASTSTART disabled");
 		}
 		&iptableslock("unlock",1);
@@ -7483,17 +7481,10 @@ sub faststart
 		if ($status) {&error(__LINE__,$status)}
 		if ($config{DEBUG} >= 2) {print join("\n",@faststart6)."\n"};
 		&iptableslock("lock");
-		my ($childin, $childout);
-		my $cmdpid = open3($childin, $childout, $childout, "$config{IP6TABLES_RESTORE} $config{IPTABLESWAIT} -n");
-		print $childin "*filter\n".join("\n",@faststart6)."\nCOMMIT\n";
-		close $childin;
-		my @results = <$childout>;
-		waitpid ($cmdpid, 0);
-		chomp @results;
-		if ($results[0] =~ /# Warning: iptables-legacy tables present/) {shift @results}
+		my @results = $fw->restore_batch(6,'filter',\@faststart6);
 		if ($results[0] =~ /^(iptables|ip6tables|xtables|Bad|Another)/) {
 			my $cmd;
-			if ($results[1] =~ /^Error occurred at line: (\d+)$/) {$cmd = $faststart4[$1 - 1]}
+			if ($results[1] =~ /^Error occurred at line: (\d+)$/) {$cmd = $faststart6[$1 - 1]}
 			&error(__LINE__,"FASTSTART: ($text IPv6) [$cmd] [$results[0]]. Try restarting csf with FASTSTART disabled");
 		}
 		&iptableslock("unlock",1);
@@ -7515,17 +7506,10 @@ sub faststart
 		if ($status) {&error(__LINE__,$status)}
 		if ($config{DEBUG} >= 2) {print join("\n",@faststart6nat)."\n"};
 		&iptableslock("lock");
-		my ($childin, $childout);
-		my $cmdpid = open3($childin, $childout, $childout, "$config{IP6TABLES_RESTORE} $config{IPTABLESWAIT} -n");
-		print $childin "*nat\n".join("\n",@faststart6nat)."\nCOMMIT\n";
-		close $childin;
-		my @results = <$childout>;
-		waitpid ($cmdpid, 0);
-		chomp @results;
-		if ($results[0] =~ /# Warning: iptables-legacy tables present/) {shift @results}
+		my @results = $fw->restore_batch(6,'nat',\@faststart6nat);
 		if ($results[0] =~ /^(iptables|ip6tables|xtables|Bad|Another)/) {
 			my $cmd;
-			if ($results[1] =~ /^Error occurred at line: (\d+)$/) {$cmd = $faststart6[$1 - 1]}
+			if ($results[1] =~ /^Error occurred at line: (\d+)$/) {$cmd = $faststart6nat[$1 - 1]}
 			&error(__LINE__,"FASTSTART: ($text IPv6nat) [$cmd] [$results[0]]. Try restarting csf with FASTSTART disabled");
 		}
 		&iptableslock("unlock",1);
@@ -7542,15 +7526,9 @@ sub faststart
 			log_info( "FASTSTART loading (IPSET) ${bluel}${text}${end}" );
 		}
 	
-		my ($childin, $childout);
-		my $cmdpid = open3($childin, $childout, $childout, $config{IPSET},"restore");
-		print $childin join("\n",@faststartipset)."\n";
-		close $childin;
-		my @results = <$childout>;
-		waitpid ($cmdpid, 0);
-		chomp @results;
-		if ($results[0] =~ /^ipset/) {
-			print "FASTSTART: (IPSET) Error:[$results[0]]. Try restarting csf with FASTSTART disabled";
+		my $err = $fw->set_load(\@faststartipset);
+		if ($err) {
+			print "FASTSTART: (IPSET) Error:[$err]. Try restarting csf with FASTSTART disabled";
 		}
 	}
 	undef @faststart4;
@@ -7587,18 +7565,11 @@ sub fastvps {
 sub ipsetcreate {
 	my $set = shift;
 	$SIG{PIPE} = 'IGNORE';
-	my $family = "inet";
-	if ($set =~ /_6/) {$family = "inet6"}
 	if ($verbose) {print "csf: IPSET creating set $set\n"}
-	my ($childin, $childout);
-	my $cmdpid = open3($childin, $childout, $childout, $config{IPSET},"create","-exist",$set,"hash:net","family",$family,"hashsize",$config{LF_IPSET_HASHSIZE},"maxelem",$config{LF_IPSET_MAXELEM});
-	close $childin;
-	my @results = <$childout>;
-	waitpid ($cmdpid, 0);
-	chomp @results;
-	if ($results[0] =~ /^ipset/) {
-		print "IPSET: [$results[0]]\n";
-		$warning .= "*ERROR* IPSET: [$results[0]]\n";
+	my $err = $fw->set_create($set);
+	if ($err) {
+		print "IPSET: [$err]\n";
+		$warning .= "*ERROR* IPSET: [$err]\n";
 	}
 	return;
 }
@@ -7609,16 +7580,10 @@ sub ipsetrestore {
 	my $set = shift;
 	$SIG{PIPE} = 'IGNORE';
 	if ($verbose) {print "csf: IPSET loading set $set with ".scalar(@ipset)." entries\n"}
-	my ($childin, $childout);
-	my $cmdpid = open3($childin, $childout, $childout, $config{IPSET},"restore");
-	print $childin join("\n",@ipset)."\n";
-	close $childin;
-	my @results = <$childout>;
-	waitpid ($cmdpid, 0);
-	chomp @results;
-	if ($results[0] =~ /^ipset/) {
-		print "IPSET: [$results[0]]\n";
-		$warning .= "*ERROR* IPSET: [$results[0]]\n";
+	my $err = $fw->set_load(\@ipset);
+	if ($err) {
+		print "IPSET: [$err]\n";
+		$warning .= "*ERROR* IPSET: [$err]\n";
 	}
 	undef @ipset;
 	return;
@@ -7639,15 +7604,10 @@ sub ipsetadd {
 		return;
 	}
 	if ($verbose) {print "csf: IPSET adding [$ip] to set [$set]\n"}
-	my ($childin, $childout);
-	my $cmdpid = open3($childin, $childout, $childout, $config{IPSET},"add","-exist",$set,$ip);
-	close $childin;
-	my @results = <$childout>;
-	waitpid ($cmdpid, 0);
-	chomp @results;
-	if ($results[0] =~ /^ipset/) {
-		print "IPSET: [$results[0]]\n";
-		$warning .= "*ERROR* IPSET: [$results[0]]\n";
+	my $err = $fw->set_add($set,$ip);
+	if ($err) {
+		print "IPSET: [$err]\n";
+		$warning .= "*ERROR* IPSET: [$err]\n";
 	}
 	return;
 }
@@ -7663,17 +7623,12 @@ sub ipsetdel {
 	if ($set =~ /^bl(_6)?_NEW(\w+)$/) {$set = "bl".$1."_".$2}
 	if ($set eq "" or $ip eq "") {return}
 	if ($verbose) {print "csf: IPSET deleting [$ip] from set [$set]\n"}
-	my ($childin, $childout);
-	my $cmdpid = open3($childin, $childout, $childout, $config{IPSET},"del",$set,$ip);
-	close $childin;
-	my @results = <$childout>;
-	waitpid ($cmdpid, 0);
-	chomp @results;
-	if ($results[0] =~ /^ipset/) {
-		print "IPSET: [$results[0]]\n";
-		$warning .= "*ERROR* IPSET: [$results[0]]\n";
+	my $err = $fw->set_del($set,$ip);
+	if ($err) {
+		print "IPSET: [$err]\n";
+		$warning .= "*ERROR* IPSET: [$err]\n";
 	}
 	return;
 }
-# end ipsetadd
+# end ipsetdel
 ###############################################################################

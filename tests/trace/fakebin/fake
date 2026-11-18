@@ -1,0 +1,33 @@
+#!/bin/bash
+# Fake firewall tool for trace-equivalence testing: records argv (+stdin for restore-style
+# invocations) and answers just enough for csf to carry on. Never touches a real firewall.
+name=$(basename "$0")
+{ printf 'CMD %s' "$name"; for a in "$@"; do printf ' [%s]' "$a"; done; printf '\n'; } >> "$TRACE"
+case "$name:$1" in
+  iptables-restore:*|ip6tables-restore:*|ipset:restore)
+    { echo "STDIN-BEGIN $name"; cat; echo "STDIN-END"; } >> "$TRACE" ;;
+esac
+all=" $* "
+case "$name" in
+  iptables|ip6tables)
+    case "$all" in
+      *" --version "*)             echo "$name v1.8.11 (nf_tables)" ;;
+      *" -L LOCALINPUT "*)         echo "Chain LOCALINPUT (1 references)" ;;
+      *" -L PREROUTING "*)         echo "Chain PREROUTING (policy ACCEPT)" ;;
+      *" -L POSTROUTING "*)        echo "Chain POSTROUTING (policy ACCEPT)" ;;
+      *" -L OUTPUT "*)             echo "Chain OUTPUT (policy ACCEPT)" ;;
+      *" -L INPUT "*)              echo "Chain INPUT (policy ACCEPT)" ;;
+    esac ;;
+  iptables-save|ip6tables-save)    printf '*filter\n:INPUT ACCEPT [0:0]\nCOMMIT\n' ;;
+  ipset)
+    case "$1" in
+      save)  printf 'create chain_DENY hash:net family inet\nadd chain_DENY 5.6.7.8\n' ;;
+    esac ;;
+esac
+if [ -n "$FAKE_ERR" ]; then
+  case "$name:$1" in
+    ipset:*)                                echo "ipset v7.1: Syntax error: simulated" ;;
+    iptables-restore:*|ip6tables-restore:*) printf 'iptables-restore: line 2 failed\nError occurred at line: 2\n' ;;
+  esac
+fi
+exit 0
