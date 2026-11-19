@@ -1454,6 +1454,31 @@ sub dostop
 
 	my $restart = shift;
 
+	# #
+	#	Backend › non-iptables
+	#
+	#	nft removes csf's own tables and nothing else. On a restart (-sf, -r)
+	#	the teardown is skipped on purpose: dostart's commit replaces the table
+	#	in a single atomic transaction, so there is never a moment without a
+	#	firewall, and a failed load leaves the old ruleset running.
+	# #
+
+	if ( $fw->name ne 'iptables' )
+	{
+		unless ( $restart )
+		{
+			my @err = $fw->teardown;
+			if ( @err )
+			{
+				print "$_\n" for @err;
+				$warning .= "*ERROR* Unable to remove the " . $fw->label . " ruleset: $err[0]\n";
+			}
+		}
+
+		if ($config{TESTING}) {&crontab("remove")}
+		return;
+	}
+
 	&syscommand(__LINE__,"$config{IPTABLES} $verbose --policy INPUT ACCEPT");
 	&syscommand(__LINE__,"$config{IPTABLES} $verbose --policy OUTPUT ACCEPT");
 	&syscommand(__LINE__,"$config{IPTABLES} $verbose --policy FORWARD ACCEPT");
@@ -1533,11 +1558,20 @@ sub dostart {
 	if ($config{TESTING}) {&crontab("add")} else {&crontab("remove")}
 	if (-e "/etc/csf/csf.error") {unlink ("/etc/csf/csf.error")}
 
+	# #
+	#	Backend › Begin
+	#
+	#	From here until the commit before csfpost, rules are collected by
+	#	backends that load atomically. A no-op for iptables.
+	# #
+
+	$fw->begin;
+
 	&getethdev;
 	&modprobe;
 
 	$noowner = 0;
-	if ($config{VPS} and $config{SMTP_BLOCK})
+	if ($config{VPS} and $config{SMTP_BLOCK} and $fw->name eq 'iptables')
 	{
 		my ($childin, $childout);
 		my $cmdpid = open3($childin, $childout, $childout, "$config{IPTABLES} $config{IPTABLESWAIT} -I OUTPUT -p tcp --dport 9999 -m owner --uid-owner 0 -j $accept");
@@ -2058,9 +2092,32 @@ sub dostart {
 		&syscommand(__LINE__,"$config{IP6TABLES} $config{IPTABLESWAIT} $verbose --policy FORWARD DROP",1);
 	}
 
+	# #
+	#	Backend › Commit
+	#
+	#	Backends that build the ruleset in memory (nft) load it here in one
+	#	atomic step. This must happen BEFORE the csfpost scripts run, because
+	#	they expect csf's chains to exist. A no-op for iptables, which applied
+	#	every rule as it went.
+	#
+	#	If the load fails, nothing was changed (the old ruleset is untouched),
+	#	and error() tears down and records the failure as usual.
+	# #
+
+	if ( $fw->in_batch )
+	{
+		log_info( "Loading ${bluel}" . $fw->label . "${greym} ruleset${end}" );
+		my @commit_err = $fw->commit;
+		if ( @commit_err )
+		{
+			print "$_\n" for @commit_err;
+			&error( __LINE__, $commit_err[0] );
+		}
+	}
+
     # #
 	#	CSFpost › Sanitize and Execute
-	#	
+	#
 	#	csfpre		Initialize rules BEFORE csf adds its own rulesets
 	#	csfpost		Initialize rules AFTER csf adds its own rulesets
 	#	
@@ -4198,6 +4255,12 @@ sub error {
 	my $error = shift;
 	my $verbose;
 	if ($config{DEBUG} >= 1) {$verbose = "--verbose"}
+
+	# fail open: remove the firewall this backend installed, then record the error
+	if ($fw->name ne 'iptables') {
+		$fw->abort;
+		$fw->teardown;
+	} else {
 	system ("$config{IPTABLES} $verbose --policy INPUT ACCEPT");
 	system ("$config{IPTABLES} $verbose --policy OUTPUT ACCEPT");
 	system ("$config{IPTABLES} $verbose --policy FORWARD ACCEPT");
@@ -4239,6 +4302,7 @@ sub error {
 	if ($config{LF_IPSET}) {
 		system ("$config{IPSET} flush");
 		system ("$config{IPSET} destroy");
+	}
 	}
 
 	print "Error: $error, at line $line\n";
@@ -4946,6 +5010,13 @@ sub doiplookup {
 sub dogrep {
 	my $ipmatch = $input{argument};
 	checkip(\$ipmatch);
+
+	# non-iptables backends have no `iptables -L` output to parse; read their own listing
+	if ($fw->name ne 'iptables') {
+		&dogrep_listing($ipmatch);
+		return;
+	}
+
 	my $ipstring = quotemeta($ipmatch);
 	my $mhit = 0;
 	my $head = 0;
@@ -7200,6 +7271,36 @@ sub syscommand
 		return;
 	}
 
+	# #
+	#	Backend seam › non-iptables backends
+	#
+	#	The command is still in iptables syntax. The backend translates it and
+	#	applies it (immediately, or into the pending batch between begin() and
+	#	commit()). Error lines start with "nft:". No xtables lock is involved.
+	# #
+
+	if ( $iptableslock and $fw->name ne 'iptables' )
+	{
+		my @output = $fw->rule( $line, $command );
+
+		foreach my $out ( @output )
+		{
+			if ( $noAscii ) { print "$out\n" } else { log_label( $out ) }
+		}
+
+		if ( @output and $output[0] =~ /^nft:/ )
+		{
+			if ( $config{TESTING} or $force )
+			{
+				&error( $line, "$command failed: $output[0]" );
+			}
+
+			$warning .= "*ERROR* line:[$line]\nCommand:[$command]\nError:[$output[0]]\nYou should check through the main output carefully\n\n";
+		}
+
+		return;
+	}
+
 	if ($config{VPS})
 	{
 		$status = &checkvps
@@ -7337,6 +7438,42 @@ sub syscommand
 
 # end syscommand
 ###############################################################################
+# start dogrep_listing
+#
+#	csf -g for backends that list their ruleset as text (nft): print every rule
+#	that mentions the IP, or an address / CIDR that contains it.
+sub dogrep_listing {
+	my $ipmatch = shift;
+	my $hits = 0;
+
+	foreach my $family (4, ($config{IPV6} ? 6 : ())) {
+		my $chain = "";
+		foreach my $line ($fw->save($family)) {
+			if ($line =~ /^\s*chain\s+(\S+)\s*\{/) {$chain = $1; next}
+			if ($chain eq "" or $line =~ /^\s*(?:type\s|\}|table\s)/) {next}
+
+			my $hit = ($line =~ /(?<![\w:.])\Q$ipmatch\E(?![\w:.])/i) ? 1 : 0;
+			unless ($hit) {
+				foreach my $net ($line =~ m{(?:saddr|daddr)\s+(?:!=\s+)?(\S+/\d+)}g) {
+					my $cidr = Net::CIDR::Lite->new;
+					eval {local $SIG{__DIE__} = undef; $cidr->add($net)};
+					if (!$@ and eval {local $SIG{__DIE__} = undef; $cidr->find($ipmatch)}) {$hit = 1; last}
+				}
+			}
+			if ($hit) {
+				(my $rule = $line) =~ s/^\s+//;
+				$rule =~ s/\s+comment "c:[0-9a-f]+"//;
+				printf "%-6s %-18s %s\n", ($family == 6 ? "ip6" : "ip"), $chain, $rule;
+				$hits = 1;
+			}
+		}
+	}
+
+	print "No matches found for $ipmatch in " . $fw->label . "\n" unless $hits;
+	return;
+}
+# end dogrep_listing
+###############################################################################
 # start backend_guard
 #
 #	Refuse to manage the firewall with a backend that is not finished.
@@ -7386,6 +7523,9 @@ sub checkvps {
 ###############################################################################
 # start modprobe
 sub modprobe {
+	# the module list below is iptables / xtables specific; nf_tables loads what it needs on demand
+	return if $fw->name ne 'iptables';
+
 	if (-e $config{MODPROBE}) {
 		my @modules = ("ip_tables","ipt_multiport","iptable_filter","ipt_limit","ipt_LOG","ipt_REJECT","ipt_conntrack","ip_conntrack","ip_conntrack_ftp","iptable_mangle","ipt_REDIRECT","iptable_nat");
 
@@ -7432,7 +7572,7 @@ sub faststart
 		if ($config{DEBUG} >= 2) {print join("\n",@faststart4)."\n"};
 		&iptableslock("lock");
 		my @results = $fw->restore_batch(4,'filter',\@faststart4);
-		if ($results[0] =~ /^(iptables|ip6tables|xtables|Bad|Another)/) {
+		if ($results[0] =~ /^(iptables|ip6tables|xtables|nft|Bad|Another)/) {
 			my $cmd;
 			if ($results[1] =~ /^Error occurred at line: (\d+)$/) {$cmd = $faststart4[$1 - 1]}
 			&error(__LINE__,"FASTSTART: ($text IPv4) [$cmd] [$results[0]]. Try restarting csf with FASTSTART disabled");
@@ -7457,7 +7597,7 @@ sub faststart
 		if ($config{DEBUG} >= 2) {print join("\n",@faststart4nat)."\n"};
 		&iptableslock("lock");
 		my @results = $fw->restore_batch(4,'nat',\@faststart4nat);
-		if ($results[0] =~ /^(iptables|ip6tables|xtables|Bad|Another)/) {
+		if ($results[0] =~ /^(iptables|ip6tables|xtables|nft|Bad|Another)/) {
 			my $cmd;
 			if ($results[1] =~ /^Error occurred at line: (\d+)$/) {$cmd = $faststart4nat[$1 - 1]}
 			&error(__LINE__,"FASTSTART: ($text IPv4nat) [$cmd] [$results[0]]. Try restarting csf with FASTSTART disabled");
@@ -7482,7 +7622,7 @@ sub faststart
 		if ($config{DEBUG} >= 2) {print join("\n",@faststart6)."\n"};
 		&iptableslock("lock");
 		my @results = $fw->restore_batch(6,'filter',\@faststart6);
-		if ($results[0] =~ /^(iptables|ip6tables|xtables|Bad|Another)/) {
+		if ($results[0] =~ /^(iptables|ip6tables|xtables|nft|Bad|Another)/) {
 			my $cmd;
 			if ($results[1] =~ /^Error occurred at line: (\d+)$/) {$cmd = $faststart6[$1 - 1]}
 			&error(__LINE__,"FASTSTART: ($text IPv6) [$cmd] [$results[0]]. Try restarting csf with FASTSTART disabled");
@@ -7507,7 +7647,7 @@ sub faststart
 		if ($config{DEBUG} >= 2) {print join("\n",@faststart6nat)."\n"};
 		&iptableslock("lock");
 		my @results = $fw->restore_batch(6,'nat',\@faststart6nat);
-		if ($results[0] =~ /^(iptables|ip6tables|xtables|Bad|Another)/) {
+		if ($results[0] =~ /^(iptables|ip6tables|xtables|nft|Bad|Another)/) {
 			my $cmd;
 			if ($results[1] =~ /^Error occurred at line: (\d+)$/) {$cmd = $faststart6nat[$1 - 1]}
 			&error(__LINE__,"FASTSTART: ($text IPv6nat) [$cmd] [$results[0]]. Try restarting csf with FASTSTART disabled");

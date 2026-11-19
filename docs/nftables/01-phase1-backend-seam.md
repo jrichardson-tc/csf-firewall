@@ -1,7 +1,7 @@
 # nftables backend — Phase 1: backend seam
 
-Status: complete. The iptables backend is a behaviour-preserving extraction; the nft
-backend is a skeleton that refuses to run.
+Status: complete. The iptables backend is a behaviour-preserving extraction. (At the end of Phase 1
+the nft backend was a skeleton that refused to run; see `02-phase2-translator.md` for what it does now.)
 
 ## What changed
 

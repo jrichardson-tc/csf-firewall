@@ -248,6 +248,26 @@ sub unlock
 #           Only called for backends whose name ne 'iptables'.
 # #
 
+# #
+#   Optional › batch / teardown
+#
+#   Backends that can apply a whole ruleset atomically (nft) override these.
+#   For the others they are harmless no-ops, so csf can call them
+#   unconditionally.
+#
+#       begin( )        start accumulating rules instead of applying each one
+#       commit( )       apply everything accumulated; returns error lines, () on success
+#       abort( )        throw the accumulated rules away
+#       in_batch( )     true between begin() and commit()/abort()
+#       teardown( )     remove the firewall this backend installed (csf -f)
+# #
+
+sub begin       { return }
+sub commit      { return () }
+sub abort       { return }
+sub in_batch    { return 0 }
+sub teardown    { return () }
+
 my @INTERFACE = qw(
     set_create set_load set_add set_del set_swap set_flush set_save set_available
     restore_batch can_save save restore loaded_cmd loaded_state rule

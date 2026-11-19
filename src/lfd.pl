@@ -10781,6 +10781,24 @@ sub iptablescmd
             logfile( "normal", "info", "iptables: csf currently restarting - command [ $command ] skipped on line [ $line ]" );
 			unless ($masterpid == $$) {exit}
 		}
+
+		# #
+		#	Backend seam › non-iptables backends
+		#
+		#	The command is still in iptables syntax; the backend translates and
+		#	applies it. Error lines start with "nft:". No xtables lock applies.
+		# #
+
+		if ( $iptableslock and $fw->name ne 'iptables' )
+		{
+			my @fwout = $fw->rule( $line, $argv ? $argv : $command );
+			if ( @fwout and $fwout[0] =~ /^nft:/ )
+			{
+				logfile( "normal", "error", "nft: Failed processing command for line [ $line ] : output [ $fwout[0] ] [ $command ]" );
+			}
+			return;
+		}
+
 		if ($iptableslock) {&iptableslock("lock")}
 
 		logfile( "debug:1", "info", "iptables: Execute [ $command ] from line [ $line ]" );
@@ -10893,6 +10911,15 @@ sub syscommand
 			logfile("csf is currently restarting - command [$cmdline] skipped on line $line");
 			unless ($masterpid == $$) {exit}
 		}
+
+		# firewall commands in iptables syntax go to a non-iptables backend for translation
+		if ( $fw->name ne 'iptables' and $cmd[0] =~ /^($config{IPTABLES}|$config{IP6TABLES})(?:\s|$)/ )
+		{
+			my @fwout = $fw->rule( $line, @cmd > 1 ? \@cmd : $cmd[0] );
+			if ( @fwout and $fwout[0] =~ /^nft:/ ) { logfile( "*Error*: $fwout[0] [ $cmdline ]" ) }
+			return @fwout;
+		}
+
 		my ($childin, $childout);
 		my $cmdpid = open3($childin, $childout, $childout, @cmd);
 		@output = <$childout>;
@@ -15026,7 +15053,7 @@ sub faststart {
 		} else {
 			&iptableslock("lock");
 			my @results = $fw->restore_batch(4,'filter',\@faststart4);
-			if ($results[0] =~ /^(iptables|ip6tables|xtables|Bad|Another)/) {
+			if ($results[0] =~ /^(iptables|ip6tables|xtables|nft|Bad|Another)/) {
 				my $cmd;
 				if ($results[1] =~ /^Error occurred at line: (\d+)$/) {$cmd = $faststart4[$1 - 1]}
 				logfile("*Error* FASTSTART: ($text IPv4) [$cmd] [$results[0]]");
@@ -15043,7 +15070,7 @@ sub faststart {
 		} else {
 			&iptableslock("lock");
 			my @results = $fw->restore_batch(4,'nat',\@faststart4nat);
-			if ($results[0] =~ /^(iptables|ip6tables|xtables|Bad|Another)/) {
+			if ($results[0] =~ /^(iptables|ip6tables|xtables|nft|Bad|Another)/) {
 				my $cmd;
 				if ($results[1] =~ /^Error occurred at line: (\d+)$/) {$cmd = $faststart4nat[$1 - 1]}
 				logfile("*Error* FASTSTART: ($text IPv4nat) [$cmd] [$results[0]]");
@@ -15060,7 +15087,7 @@ sub faststart {
 		} else {
 			&iptableslock("lock");
 			my @results = $fw->restore_batch(6,'filter',\@faststart6);
-			if ($results[0] =~ /^(iptables|ip6tables|xtables|Bad|Another)/) {
+			if ($results[0] =~ /^(iptables|ip6tables|xtables|nft|Bad|Another)/) {
 				my $cmd;
 				if ($results[1] =~ /^Error occurred at line: (\d+)$/) {$cmd = $faststart6[$1 - 1]}
 				logfile("*Error* FASTSTART: ($text IPv6) [$cmd] [$results[0]]");
@@ -15077,7 +15104,7 @@ sub faststart {
 		} else {
 			&iptableslock("lock");
 			my @results = $fw->restore_batch(6,'nat',\@faststart6nat);
-			if ($results[0] =~ /^(iptables|ip6tables|xtables|Bad|Another)/) {
+			if ($results[0] =~ /^(iptables|ip6tables|xtables|nft|Bad|Another)/) {
 				my $cmd;
 				if ($results[1] =~ /^Error occurred at line: (\d+)$/) {$cmd = $faststart6nat[$1 - 1]}
 				logfile("*Error* FASTSTART: ($text IPv6nat) [$cmd] [$results[0]]");

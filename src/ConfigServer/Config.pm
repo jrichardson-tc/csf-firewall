@@ -236,6 +236,54 @@ sub loadconfig
 	$config{FIREWALL_BACKEND} 	= $backend;
 	my $ipt_backend 			= ( $backend eq 'iptables' ) ? 1 : 0;
 
+	# #
+	#	Firewall › Backend › nft › Features not ported yet
+	#
+	#	These need nftables constructs that are not implemented (see
+	#	docs/nftables/). Rather than letting csf fail half way through a start,
+	#	turn them off and say so. Each entry is removed as its phase lands.
+	#
+	#		LF_IPSET		Phase 3 (native nft sets). Until then every IP is its own rule.
+	#		PORTFLOOD		Phase 4 (-m recent)
+	#		PORTKNOCKING	Phase 4 (-m recent)
+	#		CONNLIMIT		Phase 4 (-m connlimit)
+	#		USE_FTPHELPER	Phase 4 (conntrack helper)
+	#		TARPIT			no nftables equivalent; falls back to DROP
+	# #
+
+	if ( !$ipt_backend )
+	{
+		$config{IPTABLESWAIT} = '';
+
+		my @off =
+		(
+			[ 'LF_IPSET',      0,  'ipset is not used by the nftables backend yet, every IP is added as an individual rule' ],
+			[ 'PORTFLOOD',     '', 'needs -m recent, planned for a later phase' ],
+			[ 'PORTKNOCKING',  '', 'needs -m recent, planned for a later phase' ],
+			[ 'CONNLIMIT',     '', 'needs -m connlimit, planned for a later phase' ],
+			[ 'USE_FTPHELPER', 0,  'needs the conntrack helper, planned for a later phase' ],
+		);
+
+		foreach my $o ( @off )
+		{
+			my ( $key, $off, $why ) = @{ $o };
+			if ( $config{$key} )
+			{
+				$warning .= "*WARNING* $key is not supported by the nftables backend yet ($why) - disabled\n";
+				$config{$key} = $off;
+			}
+		}
+
+		foreach my $key ( 'DROP', 'DROP_OUT' )
+		{
+			if ( $config{$key} eq 'TARPIT' )
+			{
+				$warning .= "*WARNING* $key = \"TARPIT\" has no nftables equivalent - using DROP\n";
+				$config{$key} = 'DROP';
+			}
+		}
+	}
+
 	if ( $config{LF_IPSET} )
 	{
 		if ( !$config{LF_IPSET_HASHSIZE} )

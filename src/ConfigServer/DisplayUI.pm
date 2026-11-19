@@ -36,6 +36,7 @@ use Net::CIDR::Lite;
 use IPC::Open3;
 
 use ConfigServer::Config;
+use ConfigServer::Firewall;
 use ConfigServer::CheckIP qw(checkip);
 use ConfigServer::Ports;
 use ConfigServer::JSON qw(encode_json decode_json);
@@ -3262,16 +3263,14 @@ EOF
 
 		&getethdev;
 		my ( $childin, $childout);
-		my $pid 		= open3( $childin, $childout, $childout, "$config{IPTABLES} $config{IPTABLESWAIT} -L LOCALINPUT -n");
+		my $fw 			= ConfigServer::Firewall->new( \%config );
+		my $pid 		= open3( $childin, $childout, $childout, $fw->loaded_cmd );
 		my @iptstatus 	= <$childout>;
 
 		waitpid ( $pid, 0 );
 		chomp @iptstatus;
 
-		if ( $iptstatus[0] =~ /# Warning: iptables-legacy tables present/ )
-		{
-			shift @iptstatus
-		}
+		my $fwstate 	= $fw->loaded_state( @iptstatus );
 
 		my $status = "<div class='bs-callout bs-callout-success text-center'><h4>Firewall Status: Enabled and Running</h4></div>";
 
@@ -3283,7 +3282,7 @@ EOF
 		{
 			$status = "<div class='bs-callout bs-callout-warning text-center'><form action='$script' method='post'><h4>Firewall Status: Enabled but in Test Mode - Don't forget to disable TESTING in the Firewall Configuration</h4></div>";
 		}
-		elsif ( $iptstatus[0] !~ /^Chain LOCALINPUT/ )
+		elsif ( $fwstate ne 'loaded' )
 		{
 			$status = "<div class='bs-callout bs-callout-danger text-center'><form action='$script' method='post'><h4>Firewall Status: Enabled but Stopped <input type='hidden' name='action' value='start'><input type='submit' class='btn btn-default' value='Start'></form></h4></div>"
 		}
