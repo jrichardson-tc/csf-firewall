@@ -135,11 +135,12 @@ subtest 'interface › every backend provides the full contract' => sub
     is( $ipt->label, 'iptables', 'iptables label' );
 
     my $nft = ConfigServer::Firewall->new( { %CFG, FIREWALL_BACKEND => 'nft' } );
-    ok( !$nft->implemented, 'nft backend reports NOT implemented (guards csf start)' );
+    ok( $nft->implemented, 'nft backend is implemented (Phase 2); csf start no longer refuses it' );
     is( $nft->name,  'nft',      'nft name' );
     is( $nft->label, 'nftables', 'nft label' );
 
-    for my $m ( qw( set_create restore_batch rule loaded_state ) )
+    # the set operations are Phase 3: until then they must fail loudly, never silently
+    for my $m ( qw( set_create set_load set_add set_del set_swap set_flush ) )
     {
         eval { $nft->$m( 'x', 'y', [] ) };
         like( $@, qr/nftables backend: \Q$m\E\(\) is not implemented yet/, "nft->$m fails loudly, never silently" );

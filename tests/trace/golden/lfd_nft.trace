@@ -1,0 +1,30 @@
+CMD nft [-f] [-]
+STDIN-BEGIN nft
+insert rule ip csf DENYIN ip saddr 1.2.3.4 counter drop comment "c:e117be7413"
+STDIN-END
+CMD nft [-f] [-]
+STDIN-BEGIN nft
+add rule ip csf PORTFLOOD counter log prefix "Firewall: *Port Flood* " comment "c:aaa9011d1d"
+STDIN-END
+CMD nft [-a] [list] [chain] [ip6] [csf] [DENYIN]
+CMD nft [-f] [-]
+STDIN-BEGIN nft
+insert rule ip csf CC_ALLOWF iifname "eth0" ct state established counter accept comment "c:73db78d6b8"
+STDIN-END
+CMD nft [-f] [-]
+STDIN-BEGIN nft
+flush chain ip csf NEWCC_DENY
+STDIN-END
+CMD nft [-f] [-]
+STDIN-BEGIN nft
+add rule ip csf NEWBL ip saddr 5.5.5.5 counter drop comment "c:9918695f9e"
+STDIN-END
+CMD nft [-f] [-]
+STDIN-BEGIN nft
+add chain ip csf NAT_PREROUTING { type nat hook prerouting priority -100; }
+add rule ip csf NAT_PREROUTING tcp dport 80 counter redirect to :8080 comment "c:f37193f04e"
+STDIN-END
+CMD nft [-f] [-]
+STDIN-BEGIN nft
+add rule ip6 csf NEWBL ip6 saddr 2001:db8::5 counter drop comment "c:804f42a7b1"
+STDIN-END

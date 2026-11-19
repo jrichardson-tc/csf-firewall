@@ -47,13 +47,86 @@ SEEDVAR=$WORK/seed_base "$HERE/run.sh" "$base" base_up 1 none --initup
 SEEDVAR=$WORK/seed_new  "$HERE/run.sh" "$new"  new_up  1 iptables --initup
 same "--initup" base_up new_up
 
-echo "FIREWALL_BACKEND=nft must refuse without touching anything"
-"$HERE/run.sh" "$new" new_nft 1 nft
-if [ "$(cat "$WORK/run/new_nft/exit.txt")" = "exit=1" ] && [ ! -s "$WORK/run/new_nft/tr/trace.txt" ] && [ ! -e "$WORK/run/new_nft/etc/csf.error" ] \
-   && grep -q 'under development' "$WORK/run/new_nft/stdout.txt"; then ok "exit 1, clear message, 0 tool calls, no csf.error"
-else bad "nft refusal misbehaved"; cat "$WORK/run/new_nft/exit.txt"; fi
+echo "nftables backend (FIREWALL_BACKEND=nft)"
+payload() { awk '/^STDIN-BEGIN nft/{f=1;next}/^STDIN-END/{f=0}f' "$1"; }
+golden() { # <label> <actual-file> <golden-file>
+  if [ -n "${UPDATE_GOLDEN:-}" ]; then cp "$2" "$3"; ok "$1 (golden UPDATED)"; return; fi
+  if cmp -s "$2" "$3"; then ok "$1 matches golden ($(wc -l < "$3") lines)"; else bad "$1 differs from $3:"; diff "$3" "$2" | head -12; fi
+}
+GOLD=$HERE/golden
+for f in 0 1; do "$HERE/run.sh" "$new" nft_f$f $f nft; done
+t0=$WORK/run/nft_f0/tr/trace.txt; t1=$WORK/run/nft_f1/tr/trace.txt
+for f in 0 1; do
+  t=$WORK/run/nft_f$f/tr/trace.txt
+  if [ "$(cat "$WORK/run/nft_f$f/exit.txt")" = "exit=0" ] && [ "$(grep -c '^CMD nft \[-f\] \[-\]$' "$t")" = 1 ] && [ "$(grep -c '^CMD ' "$t")" = 1 ] \
+     && [ ! -e "$WORK/run/nft_f$f/etc/csf.error" ]; then ok "-sf FASTSTART=$f: exit 0, ONE atomic 'nft -f -', no iptables/ipset tool touched"
+  else bad "-sf FASTSTART=$f: expected exactly one nft -f - and nothing else"; cat "$WORK/run/nft_f$f/exit.txt"; grep '^CMD' "$t" | head -5; fi
+done
+payload "$t0" > "$WORK/nft_start_f0.nft"; payload "$t1" > "$WORK/nft_start_f1.nft"
+if cmp -s "$WORK/nft_start_f0.nft" "$WORK/nft_start_f1.nft"; then ok "FASTSTART 0 and 1 render the same ruleset"; else bad "FASTSTART changes the nft ruleset"; diff "$WORK/nft_start_f0.nft" "$WORK/nft_start_f1.nft" | head -6; fi
+golden "default ruleset" "$WORK/nft_start_f0.nft" "$GOLD/nft_start.nft"
+if command -v nft >/dev/null 2>&1; then
+  out=$(nft -c -f "$GOLD/nft_start.nft" 2>&1 | grep -v 'cache initialization failed\|Operation not permitted' | grep -i error | head -3)
+  if [ -z "$out" ]; then ok "default ruleset parses with the real nft grammar checker"; else bad "nft rejected the ruleset:"; echo "$out"; fi
+fi
 
-echo "lfd.pl ipset* / faststart subs  (baseline vs new)"
+"$HERE/run.sh" "$new" nft_stop 1 nft -f
+if [ "$(grep -c '^CMD nft \[-f\] \[-\]$' "$WORK/run/nft_stop/tr/trace.txt")" = 2 ] && [ "$(grep -c '^CMD ' "$WORK/run/nft_stop/tr/trace.txt")" = 2 ] \
+   && payload "$WORK/run/nft_stop/tr/trace.txt" | grep -q '^add table ip csf$' && payload "$WORK/run/nft_stop/tr/trace.txt" | grep -q '^delete table ip6 csf$'; then
+  ok "csf -f (stop): removes only csf's ip and ip6 tables"
+else bad "csf -f did not behave"; cat "$WORK/run/nft_stop/tr/trace.txt"; fi
+
+"$HERE/run.sh" "$new" nft_down 1 nft --initdown
+if [ "$(grep -c '^CMD ' "$WORK/run/nft_down/tr/trace.txt")" = 2 ] && grep -q '^CMD nft \[list\] \[table\] \[ip\] \[csf\]$' "$WORK/run/nft_down/tr/trace.txt" \
+   && grep -q '^CMD nft \[list\] \[table\] \[ip6\] \[csf\]$' "$WORK/run/nft_down/tr/trace.txt"; then ok "--initdown saves 'nft list table' for ip and ip6"
+else bad "--initdown (nft)"; cat "$WORK/run/nft_down/tr/trace.txt"; fi
+
+nseed=$WORK/seed_nft; rm -rf "$nseed"; mkdir -p "$nseed/lock" "$nseed/stats"
+printf 'table ip csf {\n\tchain INPUT {\n\t}\n}\n' > "$nseed/csf.4.saved"; printf 'table ip6 csf {\n\tchain INPUT {\n\t}\n}\n' > "$nseed/csf.6.saved"
+SEEDVAR=$nseed "$HERE/run.sh" "$new" nft_up 1 nft --initup
+if [ "$(grep -c '^CMD nft \[-f\] \[-\]$' "$WORK/run/nft_up/tr/trace.txt")" = 2 ] && grep -q '^delete table ip csf$' "$WORK/run/nft_up/tr/trace.txt" \
+   && grep -q '^table ip6 csf {$' "$WORK/run/nft_up/tr/trace.txt" && [ ! -e "$nseed/csf.4.saved" ]; then ok "--initup restores both tables atomically and consumes the saved files"
+else bad "--initup (nft)"; cat "$WORK/run/nft_up/tr/trace.txt"; fi
+
+FAKE_ERR=1 "$HERE/run.sh" "$new" nft_fail 0 nft
+if [ "$(cat "$WORK/run/nft_fail/exit.txt")" = "exit=1" ] && [ -e "$WORK/run/nft_fail/etc/csf.error" ] && [ "$(grep -c '^CMD nft \[-f\] \[-\]$' "$WORK/run/nft_fail/tr/trace.txt")" = 3 ]; then
+  ok "failed load: fail-open (commit, then teardown of ip and ip6) and csf.error written"
+else bad "failed-load handling (nft)"; cat "$WORK/run/nft_fail/exit.txt"; grep -c '^CMD' "$WORK/run/nft_fail/tr/trace.txt"; fi
+
+for q in "5.6.7.8:ip saddr 5.6.7.8" "10.1.2.3:ip saddr 10.0.0.0/8" ; do
+  ip=${q%%:*}; want=${q#*:}
+  "$HERE/run.sh" "$new" nft_grep 0 nft -g "$ip"
+  got=$(sed 's/\x1b\[[0-9;]*m//g' "$WORK/run/nft_grep/stdout.txt" | grep -c "DENYIN .*$want")
+  only=$(sed 's/\x1b\[[0-9;]*m//g' "$WORK/run/nft_grep/stdout.txt" | grep -c '^ip ')
+  if [ "$got" = 1 ] && [ "$only" = 1 ]; then ok "csf -g $ip finds exactly the rule '$want' (and not 15.6.7.80)"; else bad "csf -g $ip (nft): got=$got lines=$only"; fi
+done
+"$HERE/run.sh" "$new" nft_grep 0 nft -g 9.9.9.9
+if sed 's/\x1b\[[0-9;]*m//g' "$WORK/run/nft_grep/stdout.txt" | grep -q 'No matches found for 9.9.9.9 in nftables'; then ok "csf -g with no match says so"; else bad "csf -g no-match message"; fi
+
+echo "nftables backend: feature matrix (each must load as ONE transaction and parse)"
+matrix() { # <name> <CONF_SET...>
+  local name=$1; shift
+  CONF_SET="$*" "$HERE/run.sh" "$new" "nftm_$name" 0 nft
+  local r=$WORK/run/nftm_$name calls perr nerr
+  payload "$r/tr/trace.txt" > "$r/rs.nft"
+  calls=$(grep -c '^CMD nft \[-f\] \[-\]$' "$r/tr/trace.txt")
+  nerr=$(sed 's/\x1b\[[0-9;]*m//g' "$r/stdout.txt" | grep -c '\*ERROR\*\|nft:')
+  perr=0; if command -v nft >/dev/null 2>&1; then perr=$(nft -c -f "$r/rs.nft" 2>&1 | grep -v 'cache initialization failed\|Operation not permitted' | grep -ci error); fi
+  if [ "$(cat "$r/exit.txt")" = "exit=0" ] && [ "$calls" = 1 ] && [ "$nerr" = 0 ] && [ "$perr" = 0 ]; then ok "$name ($(wc -l < "$r/rs.nft") lines)"
+  else bad "$name: $(cat "$r/exit.txt") nft_calls=$calls translation_errors=$nerr parse_errors=$perr"; fi
+}
+matrix flood      SYNFLOOD=1 UDPFLOOD=1
+matrix smtp       SMTP_BLOCK=1 SMTP_REDIRECT=1
+matrix strict     DNS_STRICT=1 DNS_STRICT_NS=1 IPV6_ICMP_STRICT=1 ICMP_TIMESTAMPDROP=1 DROP_ONLYRES=1 DROP_IP_LOGGING=1 DROP_PF_LOGGING=1
+matrix nospi      LF_SPI=0 IPV6_SPI=0 USE_CONNTRACK=0
+matrix docker     DOCKER=1
+matrix messenger  MESSENGER=1 MESSENGER_HTTPS_IN=8888
+matrix unsupported 'LF_IPSET=1' 'PORTFLOOD=22;tcp;5;300' 'CONNLIMIT=22;5' 'USE_FTPHELPER=21' 'DROP=TARPIT'
+
+echo "lfd.pl nft path (iptablescmd / syscommand / faststart)"
+bash "$HERE/lfd-compare.sh" --nft "$new" "$GOLD" || fail=1
+
+echo "lfd.pl ipset* / faststart subs, iptables backend  (baseline vs new)"
 bash "$HERE/lfd-compare.sh" "$base" "$new" || fail=1
 
 echo; [ $fail = 0 ] && echo "ALL EQUIVALENT" || echo "DIFFERENCES FOUND"

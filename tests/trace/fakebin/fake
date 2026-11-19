@@ -4,7 +4,7 @@
 name=$(basename "$0")
 { printf 'CMD %s' "$name"; for a in "$@"; do printf ' [%s]' "$a"; done; printf '\n'; } >> "$TRACE"
 case "$name:$1" in
-  iptables-restore:*|ip6tables-restore:*|ipset:restore)
+  iptables-restore:*|ip6tables-restore:*|ipset:restore|nft:-f)
     { echo "STDIN-BEGIN $name"; cat; echo "STDIN-END"; } >> "$TRACE" ;;
 esac
 all=" $* "
@@ -18,6 +18,12 @@ case "$name" in
       *" -L OUTPUT "*)             echo "Chain OUTPUT (policy ACCEPT)" ;;
       *" -L INPUT "*)              echo "Chain INPUT (policy ACCEPT)" ;;
     esac ;;
+  nft)
+    case "$all" in
+      *" list chain ip csf LOCALINPUT "*) printf 'table ip csf {\n\tchain LOCALINPUT {\n\t}\n}\n' ;;
+      *" list table ip csf "*)            printf 'table ip csf {\n\tchain INPUT {\n\t}\n\tchain DENYIN {\n\t\tip saddr 5.6.7.8 counter packets 0 bytes 0 drop comment "c:abc"\n\t\tip saddr 10.0.0.0/8 counter packets 0 bytes 0 drop\n\t\tip saddr 15.6.7.80 counter drop\n\t}\n}\n' ;;
+      *" list table ip6 csf "*)           printf 'table ip6 csf {\n\tchain INPUT {\n\t}\n}\n' ;;
+    esac ;;
   iptables-save|ip6tables-save)    printf '*filter\n:INPUT ACCEPT [0:0]\nCOMMIT\n' ;;
   ipset)
     case "$1" in
@@ -28,6 +34,7 @@ if [ -n "$FAKE_ERR" ]; then
   case "$name:$1" in
     ipset:*)                                echo "ipset v7.1: Syntax error: simulated" ;;
     iptables-restore:*|ip6tables-restore:*) printf 'iptables-restore: line 2 failed\nError occurred at line: 2\n' ;;
+    nft:-f)                                 printf '/dev/stdin:2:1-30: Error: Could not process rule: simulated\n'; exit 1 ;;
   esac
 fi
 exit 0

@@ -13,10 +13,18 @@
 # #
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
-base=$(cd "$1" && pwd); new=$(cd "$2" && pwd)
+if [ "${1:-}" = "--nft" ]; then NFTMODE=1; new=$(cd "$2" && pwd); GOLD=$3; else NFTMODE=; base=$(cd "$1" && pwd); new=$(cd "$2" && pwd); fi
 WORK=${TRACE_WORK:-${TMPDIR:-/tmp}/csf-trace}; mkdir -p "$WORK/lfd" "$WORK/fakebin"
 cp "$HERE/fakebin/fake" "$WORK/fakebin/fake"
-for n in iptables ip6tables iptables-save ip6tables-save iptables-restore ip6tables-restore ipset; do ln -sf fake "$WORK/fakebin/$n"; done
+for n in iptables ip6tables iptables-save ip6tables-save iptables-restore ip6tables-restore ipset nft; do ln -sf fake "$WORK/fakebin/$n"; done
+if [ -n "$NFTMODE" ]; then
+  perl "$HERE/lfdsubs.pl" "$new/lfd.pl" nft "$new" "$WORK/fakebin" "$WORK/lfd/nft.pl" || exit 1
+  rm -f "$WORK/lfd/nft.trace"
+  TRACE="$WORK/lfd/nft.trace" perl "$WORK/lfd/nft.pl" > "$WORK/lfd/nft.log" 2>&1 || { echo "  FAIL  nft scenario crashed"; cat "$WORK/lfd/nft.log" | head; exit 1; }
+  if [ -n "${UPDATE_GOLDEN:-}" ]; then cp "$WORK/lfd/nft.trace" "$GOLD/lfd_nft.trace"; echo "  PASS  lfd nft trace (golden UPDATED)"; exit 0; fi
+  if cmp -s "$WORK/lfd/nft.trace" "$GOLD/lfd_nft.trace"; then echo "  PASS  lfd nft trace matches golden ($(grep -c '^CMD ' "$GOLD/lfd_nft.trace") nft calls)"; exit 0
+  else echo "  FAIL  lfd nft trace differs from golden:"; diff "$GOLD/lfd_nft.trace" "$WORK/lfd/nft.trace" | head -12; exit 1; fi
+fi
 perl "$HERE/lfdsubs.pl" "$base/lfd.pl" old "$new" "$WORK/fakebin" "$WORK/lfd/old.pl" || exit 1
 perl "$HERE/lfdsubs.pl" "$new/lfd.pl"  new "$new" "$WORK/fakebin" "$WORK/lfd/new.pl" || exit 1
 rc=0

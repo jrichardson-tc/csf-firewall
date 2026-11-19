@@ -6,6 +6,7 @@
 #   
 #   usage:  run.sh <src-dir> <run-name> <faststart 0|1> <backend none|iptables|nft> [csf args, default -sf]
 #   env:    SEEDVAR=<dir>   bind <dir> as /var/lib/csf (to seed csf.4.saved etc. for --initup)
+#           CONF_SET="K=V K=V" extra csf.conf overrides (values must not contain spaces)
 #           TRACE_WORK=<dir> scratch dir (default: ${TMPDIR:-/tmp}/csf-trace)
 #   output: $TRACE_WORK/run/<run-name>/{tr/trace.txt,stdout.txt,exit.txt,etc/}
 #   
@@ -20,15 +21,18 @@ R=$WORK/run/$out; rm -rf "$R"; mkdir -p "$R/etc" "$R/tr"
 FB=/usr/local/csf/fakebin
 # fake tools are one script under several names
 mkdir -p "$WORK/fakebin"; cp "$HERE/fakebin/fake" "$WORK/fakebin/fake"
-for n in iptables ip6tables iptables-save ip6tables-save iptables-restore ip6tables-restore ipset; do ln -sf fake "$WORK/fakebin/$n"; done
+for n in iptables ip6tables iptables-save ip6tables-save iptables-restore ip6tables-restore ipset nft; do ln -sf fake "$WORK/fakebin/$n"; done
 
 for f in "$src"/csf.* "$src"/*.txt "$src"/*.sh "$src"/*.pl; do [ -f "$f" ] && cp "$f" "$R/etc/"; done
 conf=$R/etc/csf.conf
 setk() { sed -i "s#^$1 = \".*\"#$1 = \"$2\"#" "$conf"; }
 setk TESTING 0; setk FASTSTART "$fast"; setk LF_IPSET 1; setk IPV6 1; setk LFDSTART 0
+sed -i "s#^NFT = .*#NFT = \"$FB/nft\"#" "$conf"
 for k in IPTABLES IPTABLES_SAVE IPTABLES_RESTORE IP6TABLES IP6TABLES_SAVE IP6TABLES_RESTORE IPSET; do
   setk $k "$FB/$(echo $k | tr 'A-Z_' 'a-z-')"
 done
+# extra csf.conf overrides, e.g. CONF_SET="SYNFLOOD=1 UDPFLOOD=1"
+for kv in ${CONF_SET:-}; do setk "${kv%%=*}" "${kv#*=}"; done
 case $mode in
   none)     sed -i '/^FIREWALL_BACKEND = /d; /^NFT = /d' "$conf" ;;   # a csf.conf from before the option existed
   iptables) setk FIREWALL_BACKEND iptables ;;

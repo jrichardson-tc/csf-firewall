@@ -1,0 +1,314 @@
+add table ip csf
+delete table ip csf
+table ip csf {
+	chain INPUT {
+		type filter hook input priority 0; policy drop;
+		iifname != "lo" counter jump LOCALINPUT comment "c:e75f811098"
+		iifname "lo" counter accept comment "c:61a33a450e"
+		iifname != "lo" meta l4proto tcp counter jump INVALID comment "c:9a2dff37fd"
+		iifname != "lo" icmp type echo-request limit rate 1/second counter accept comment "c:aabd2aa741"
+		iifname != "lo" icmp type echo-request counter jump LOGDROPIN comment "c:0d2ac42afb"
+		iifname != "lo" meta l4proto icmp counter accept comment "c:db18ad046a"
+		iifname != "lo" ct state established,related counter accept comment "c:b74f726ad0"
+		iifname != "lo" ct state new tcp dport 20 counter accept comment "c:5799a7a74d"
+		iifname != "lo" ct state new tcp dport 21 counter accept comment "c:234d2f8b5a"
+		iifname != "lo" ct state new tcp dport 22 counter accept comment "c:bf27714fae"
+		iifname != "lo" ct state new tcp dport 25 counter accept comment "c:c17f8880d5"
+		iifname != "lo" ct state new tcp dport 53 counter accept comment "c:76d81dbda8"
+		iifname != "lo" ct state new tcp dport 80 counter accept comment "c:a26b587ea1"
+		iifname != "lo" ct state new tcp dport 110 counter accept comment "c:8c9018b928"
+		iifname != "lo" ct state new tcp dport 143 counter accept comment "c:5b1e0a0eaa"
+		iifname != "lo" ct state new tcp dport 443 counter accept comment "c:3fea5a5ada"
+		iifname != "lo" ct state new tcp dport 465 counter accept comment "c:4914fe9426"
+		iifname != "lo" ct state new tcp dport 587 counter accept comment "c:42de57fb66"
+		iifname != "lo" ct state new tcp dport 853 counter accept comment "c:48175e22d0"
+		iifname != "lo" ct state new tcp dport 993 counter accept comment "c:5558101f64"
+		iifname != "lo" ct state new tcp dport 995 counter accept comment "c:fcbd4c9f0c"
+		iifname != "lo" ct state new tcp dport 2077 counter accept comment "c:44bfd24b11"
+		iifname != "lo" ct state new tcp dport 2078 counter accept comment "c:ef5da7d8e2"
+		iifname != "lo" ct state new tcp dport 2079 counter accept comment "c:984123a9e7"
+		iifname != "lo" ct state new tcp dport 2080 counter accept comment "c:204860010c"
+		iifname != "lo" ct state new tcp dport 2082 counter accept comment "c:b5a8e115a1"
+		iifname != "lo" ct state new tcp dport 2083 counter accept comment "c:b8739a83fe"
+		iifname != "lo" ct state new tcp dport 2086 counter accept comment "c:fb9ae41c1d"
+		iifname != "lo" ct state new tcp dport 2087 counter accept comment "c:1d19d4b8b9"
+		iifname != "lo" ct state new tcp dport 2095 counter accept comment "c:7ae238bdb8"
+		iifname != "lo" ct state new tcp dport 2096 counter accept comment "c:38c64e9a9c"
+		iifname != "lo" ct state new tcp dport 8443 counter accept comment "c:cb53f2a8d7"
+		iifname != "lo" ct state new udp dport 20 counter accept comment "c:f7031b4cae"
+		iifname != "lo" ct state new udp dport 21 counter accept comment "c:fea57aa598"
+		iifname != "lo" ct state new udp dport 53 counter accept comment "c:5400d4e268"
+		iifname != "lo" ct state new udp dport 80 counter accept comment "c:be026af01b"
+		iifname != "lo" ct state new udp dport 443 counter accept comment "c:38dc6e54ea"
+		iifname != "lo" ct state new udp dport 853 counter accept comment "c:c0565cccd6"
+		iifname != "lo" counter jump LOGDROPIN comment "c:b91c97e15b"
+	}
+	chain OUTPUT {
+		type filter hook output priority 0; policy drop;
+		oifname != "lo" counter jump LOCALOUTPUT comment "c:7d2511b988"
+		oifname != "lo" tcp dport 53 counter accept comment "c:4775055dd9"
+		oifname != "lo" udp dport 53 counter accept comment "c:c47aeae98f"
+		oifname != "lo" tcp sport 53 counter accept comment "c:2584726c29"
+		oifname != "lo" udp sport 53 counter accept comment "c:d5d25c75c9"
+		oifname "lo" counter accept comment "c:1f6c71eaa6"
+		oifname != "lo" meta l4proto tcp counter jump INVALID comment "c:9e2f128540"
+		oifname != "lo" meta l4proto icmp counter accept comment "c:a1444de288"
+		oifname != "lo" ct state established,related counter accept comment "c:bce7b57c43"
+		oifname != "lo" ct state new tcp dport 20 counter accept comment "c:2297cd256e"
+		oifname != "lo" ct state new tcp dport 21 counter accept comment "c:80d0ce5ee6"
+		oifname != "lo" ct state new tcp dport 22 counter accept comment "c:3183a9c3a8"
+		oifname != "lo" ct state new tcp dport 25 counter accept comment "c:eae10a96ce"
+		oifname != "lo" ct state new tcp dport 37 counter accept comment "c:e9bea760bc"
+		oifname != "lo" ct state new tcp dport 43 counter accept comment "c:c76a26a3cf"
+		oifname != "lo" ct state new tcp dport 53 counter accept comment "c:07744953ce"
+		oifname != "lo" ct state new tcp dport 80 counter accept comment "c:a5cddcc9d9"
+		oifname != "lo" ct state new tcp dport 110 counter accept comment "c:85c3d31dee"
+		oifname != "lo" ct state new tcp dport 113 counter accept comment "c:01f47ac2b3"
+		oifname != "lo" ct state new tcp dport 443 counter accept comment "c:556026227f"
+		oifname != "lo" ct state new tcp dport 587 counter accept comment "c:31fd2157f7"
+		oifname != "lo" ct state new tcp dport 853 counter accept comment "c:5a659e4087"
+		oifname != "lo" ct state new tcp dport 873 counter accept comment "c:7c786d3bee"
+		oifname != "lo" ct state new tcp dport 993 counter accept comment "c:94e93fb55a"
+		oifname != "lo" ct state new tcp dport 995 counter accept comment "c:0cacb0b564"
+		oifname != "lo" ct state new tcp dport 2086 counter accept comment "c:b3dd80de5c"
+		oifname != "lo" ct state new tcp dport 2087 counter accept comment "c:3e84945f68"
+		oifname != "lo" ct state new tcp dport 2089 counter accept comment "c:52053c664f"
+		oifname != "lo" ct state new tcp dport 2703 counter accept comment "c:661a32b14b"
+		oifname != "lo" ct state new udp dport 20 counter accept comment "c:86e9ff8c8b"
+		oifname != "lo" ct state new udp dport 21 counter accept comment "c:7bd6aac57e"
+		oifname != "lo" ct state new udp dport 53 counter accept comment "c:b7e408ef92"
+		oifname != "lo" ct state new udp dport 113 counter accept comment "c:ac8e67289f"
+		oifname != "lo" ct state new udp dport 123 counter accept comment "c:a8414730c4"
+		oifname != "lo" ct state new udp dport 853 counter accept comment "c:572f86a4ee"
+		oifname != "lo" ct state new udp dport 873 counter accept comment "c:4bf20554cf"
+		oifname != "lo" ct state new udp dport 6277 counter accept comment "c:6c95c81131"
+		oifname != "lo" ct state new udp dport 24441 counter accept comment "c:aae9219e00"
+		oifname != "lo" counter jump LOGDROPOUT comment "c:c62e74067b"
+	}
+	chain FORWARD {
+		type filter hook forward priority 0; policy drop;
+	}
+	chain LOGDROPIN {
+		tcp dport 23 counter drop comment "c:7384afb55d"
+		udp dport 23 counter drop comment "c:72172e2f4a"
+		tcp dport 67 counter drop comment "c:6341294ddd"
+		udp dport 67 counter drop comment "c:c9af6871fa"
+		tcp dport 68 counter drop comment "c:36b53586be"
+		udp dport 68 counter drop comment "c:47b139a83b"
+		tcp dport 111 counter drop comment "c:76cf025f6f"
+		udp dport 111 counter drop comment "c:075b65dfa5"
+		tcp dport 113 counter drop comment "c:8f14c5a99d"
+		udp dport 113 counter drop comment "c:2eafb50763"
+		tcp dport 135-139 counter drop comment "c:918c63a557"
+		udp dport 135-139 counter drop comment "c:5cef5da0ba"
+		tcp dport 445 counter drop comment "c:5fb584574e"
+		udp dport 445 counter drop comment "c:6cb097b764"
+		tcp dport 500 counter drop comment "c:723ffc93d6"
+		udp dport 500 counter drop comment "c:9efe9c6c26"
+		tcp dport 513 counter drop comment "c:af2b23215a"
+		udp dport 513 counter drop comment "c:909fb41de7"
+		tcp dport 520 counter drop comment "c:e8245cb93b"
+		udp dport 520 counter drop comment "c:519a738dcc"
+		meta l4proto tcp limit rate 30/minute burst 5 packets counter log prefix "Firewall: *TCP_IN Blocked* " comment "c:a655fb985f"
+		meta l4proto udp limit rate 30/minute burst 5 packets counter log prefix "Firewall: *UDP_IN Blocked* " comment "c:a8b0d0f1d4"
+		meta l4proto icmp limit rate 30/minute burst 5 packets counter log prefix "Firewall: *ICMP_IN Blocked* " comment "c:574a0cc4ab"
+		counter drop comment "c:fd3e346c03"
+	}
+	chain LOGDROPOUT {
+		tcp flags & (syn|rst|ack|fin) == (syn) limit rate 30/minute burst 5 packets counter log prefix "Firewall: *TCP_OUT Blocked* " flags skuid comment "c:a3c807375d"
+		meta l4proto udp limit rate 30/minute burst 5 packets counter log prefix "Firewall: *UDP_OUT Blocked* " flags skuid comment "c:a34e5c0b02"
+		meta l4proto icmp limit rate 30/minute burst 5 packets counter log prefix "Firewall: *ICMP_OUT Blocked* " flags skuid comment "c:0f02b8046d"
+		counter reject comment "c:f6eeaf80ad"
+	}
+	chain DENYIN {
+		iifname != "lo" ip saddr 5.6.7.8 counter drop comment "c:0d90077902"
+		iifname != "lo" ip saddr 10.0.0.0/8 counter drop comment "c:7d4c8c3701"
+		iifname != "lo" ip saddr 6.6.6.6 tcp dport 3306 counter drop comment "c:ee264f592b"
+	}
+	chain DENYOUT {
+		oifname != "lo" ip daddr 5.6.7.8 counter jump LOGDROPOUT comment "c:066f222ad1"
+		oifname != "lo" ip daddr 10.0.0.0/8 counter jump LOGDROPOUT comment "c:4923cddb86"
+	}
+	chain ALLOWIN {
+		iifname != "lo" ip saddr 9.9.9.9 tcp dport 22 counter accept comment "c:b95765b4c6"
+		iifname != "lo" ip saddr 1.2.3.4 counter accept comment "c:3b7aca9e58"
+	}
+	chain ALLOWOUT {
+		oifname != "lo" ip daddr 1.2.3.4 counter accept comment "c:fee27e39e0"
+	}
+	chain LOCALINPUT {
+		iifname != "lo" counter jump ALLOWIN comment "c:93c9e6bf50"
+		iifname != "lo" counter jump DENYIN comment "c:e0c21e81d3"
+	}
+	chain LOCALOUTPUT {
+		oifname != "lo" counter jump ALLOWOUT comment "c:ecea4e1893"
+		oifname != "lo" counter jump DENYOUT comment "c:dff921395b"
+	}
+	chain INVDROP {
+		counter drop comment "c:fd3e346c03"
+	}
+	chain INVALID {
+		ct state invalid counter jump INVDROP comment "c:49fa06260a"
+		tcp flags & (fin|syn|rst|psh|ack|urg) == 0x0 counter jump INVDROP comment "c:1f278575c1"
+		tcp flags & (fin|syn|rst|psh|ack|urg) == (fin|syn|rst|psh|ack|urg) counter jump INVDROP comment "c:dcbe415ece"
+		tcp flags & (syn|fin) == (syn|fin) counter jump INVDROP comment "c:a6d46b84e6"
+		tcp flags & (syn|rst) == (syn|rst) counter jump INVDROP comment "c:bb13e6902f"
+		tcp flags & (fin|rst) == (fin|rst) counter jump INVDROP comment "c:c906e2a7d6"
+		tcp flags & (ack|fin) == (fin) counter jump INVDROP comment "c:a52527e725"
+		tcp flags & (ack|psh) == (psh) counter jump INVDROP comment "c:34d6214382"
+		tcp flags & (ack|urg) == (urg) counter jump INVDROP comment "c:112bc8358c"
+		tcp flags & (syn|rst|ack|fin) != (syn) ct state new counter jump INVDROP comment "c:f6d8758800"
+	}
+}
+add table ip6 csf
+delete table ip6 csf
+table ip6 csf {
+	chain INPUT {
+		type filter hook input priority 0; policy drop;
+		iifname != "lo" counter jump LOCALINPUT comment "c:e75f811098"
+		iifname "lo" counter accept comment "c:61a33a450e"
+		iifname != "lo" meta l4proto tcp counter jump INVALID comment "c:9a2dff37fd"
+		iifname != "lo" meta l4proto icmpv6 counter accept comment "c:75756e8d3b"
+		iifname != "lo" ct state established,related counter accept comment "c:b74f726ad0"
+		iifname != "lo" ct state new tcp dport 20 counter accept comment "c:5799a7a74d"
+		iifname != "lo" ct state new tcp dport 21 counter accept comment "c:234d2f8b5a"
+		iifname != "lo" ct state new tcp dport 22 counter accept comment "c:bf27714fae"
+		iifname != "lo" ct state new tcp dport 25 counter accept comment "c:c17f8880d5"
+		iifname != "lo" ct state new tcp dport 53 counter accept comment "c:76d81dbda8"
+		iifname != "lo" ct state new tcp dport 80 counter accept comment "c:a26b587ea1"
+		iifname != "lo" ct state new tcp dport 110 counter accept comment "c:8c9018b928"
+		iifname != "lo" ct state new tcp dport 143 counter accept comment "c:5b1e0a0eaa"
+		iifname != "lo" ct state new tcp dport 443 counter accept comment "c:3fea5a5ada"
+		iifname != "lo" ct state new tcp dport 465 counter accept comment "c:4914fe9426"
+		iifname != "lo" ct state new tcp dport 587 counter accept comment "c:42de57fb66"
+		iifname != "lo" ct state new tcp dport 853 counter accept comment "c:48175e22d0"
+		iifname != "lo" ct state new tcp dport 993 counter accept comment "c:5558101f64"
+		iifname != "lo" ct state new tcp dport 995 counter accept comment "c:fcbd4c9f0c"
+		iifname != "lo" ct state new tcp dport 2077 counter accept comment "c:44bfd24b11"
+		iifname != "lo" ct state new tcp dport 2078 counter accept comment "c:ef5da7d8e2"
+		iifname != "lo" ct state new tcp dport 2082 counter accept comment "c:b5a8e115a1"
+		iifname != "lo" ct state new tcp dport 2083 counter accept comment "c:b8739a83fe"
+		iifname != "lo" ct state new tcp dport 2086 counter accept comment "c:fb9ae41c1d"
+		iifname != "lo" ct state new tcp dport 2087 counter accept comment "c:1d19d4b8b9"
+		iifname != "lo" ct state new tcp dport 2095 counter accept comment "c:7ae238bdb8"
+		iifname != "lo" ct state new tcp dport 2096 counter accept comment "c:38c64e9a9c"
+		iifname != "lo" ct state new tcp dport 8443 counter accept comment "c:cb53f2a8d7"
+		iifname != "lo" ct state new udp dport 20 counter accept comment "c:f7031b4cae"
+		iifname != "lo" ct state new udp dport 21 counter accept comment "c:fea57aa598"
+		iifname != "lo" ct state new udp dport 53 counter accept comment "c:5400d4e268"
+		iifname != "lo" ct state new udp dport 80 counter accept comment "c:be026af01b"
+		iifname != "lo" ct state new udp dport 443 counter accept comment "c:38dc6e54ea"
+		iifname != "lo" counter jump LOGDROPIN comment "c:b91c97e15b"
+	}
+	chain OUTPUT {
+		type filter hook output priority 0; policy drop;
+		oifname != "lo" counter jump LOCALOUTPUT comment "c:7d2511b988"
+		oifname != "lo" tcp dport 53 counter accept comment "c:4775055dd9"
+		oifname != "lo" udp dport 53 counter accept comment "c:c47aeae98f"
+		oifname != "lo" tcp sport 53 counter accept comment "c:2584726c29"
+		oifname != "lo" udp sport 53 counter accept comment "c:d5d25c75c9"
+		oifname "lo" counter accept comment "c:1f6c71eaa6"
+		oifname != "lo" meta l4proto tcp counter jump INVALID comment "c:9e2f128540"
+		oifname != "lo" meta l4proto icmpv6 counter accept comment "c:5a3c155c46"
+		oifname != "lo" ct state established,related counter accept comment "c:bce7b57c43"
+		oifname != "lo" ct state new tcp dport 20 counter accept comment "c:2297cd256e"
+		oifname != "lo" ct state new tcp dport 21 counter accept comment "c:80d0ce5ee6"
+		oifname != "lo" ct state new tcp dport 22 counter accept comment "c:3183a9c3a8"
+		oifname != "lo" ct state new tcp dport 25 counter accept comment "c:eae10a96ce"
+		oifname != "lo" ct state new tcp dport 37 counter accept comment "c:e9bea760bc"
+		oifname != "lo" ct state new tcp dport 43 counter accept comment "c:c76a26a3cf"
+		oifname != "lo" ct state new tcp dport 53 counter accept comment "c:07744953ce"
+		oifname != "lo" ct state new tcp dport 80 counter accept comment "c:a5cddcc9d9"
+		oifname != "lo" ct state new tcp dport 110 counter accept comment "c:85c3d31dee"
+		oifname != "lo" ct state new tcp dport 113 counter accept comment "c:01f47ac2b3"
+		oifname != "lo" ct state new tcp dport 443 counter accept comment "c:556026227f"
+		oifname != "lo" ct state new tcp dport 587 counter accept comment "c:31fd2157f7"
+		oifname != "lo" ct state new tcp dport 853 counter accept comment "c:5a659e4087"
+		oifname != "lo" ct state new tcp dport 873 counter accept comment "c:7c786d3bee"
+		oifname != "lo" ct state new tcp dport 993 counter accept comment "c:94e93fb55a"
+		oifname != "lo" ct state new tcp dport 995 counter accept comment "c:0cacb0b564"
+		oifname != "lo" ct state new tcp dport 2086 counter accept comment "c:b3dd80de5c"
+		oifname != "lo" ct state new tcp dport 2087 counter accept comment "c:3e84945f68"
+		oifname != "lo" ct state new tcp dport 2089 counter accept comment "c:52053c664f"
+		oifname != "lo" ct state new tcp dport 2703 counter accept comment "c:661a32b14b"
+		oifname != "lo" ct state new udp dport 20 counter accept comment "c:86e9ff8c8b"
+		oifname != "lo" ct state new udp dport 21 counter accept comment "c:7bd6aac57e"
+		oifname != "lo" ct state new udp dport 53 counter accept comment "c:b7e408ef92"
+		oifname != "lo" ct state new udp dport 113 counter accept comment "c:ac8e67289f"
+		oifname != "lo" ct state new udp dport 123 counter accept comment "c:a8414730c4"
+		oifname != "lo" ct state new udp dport 873 counter accept comment "c:4bf20554cf"
+		oifname != "lo" ct state new udp dport 6277 counter accept comment "c:6c95c81131"
+		oifname != "lo" ct state new udp dport 24441 counter accept comment "c:aae9219e00"
+		oifname != "lo" counter jump LOGDROPOUT comment "c:c62e74067b"
+	}
+	chain FORWARD {
+		type filter hook forward priority 0; policy drop;
+	}
+	chain LOGDROPIN {
+		tcp dport 23 counter drop comment "c:7384afb55d"
+		udp dport 23 counter drop comment "c:72172e2f4a"
+		tcp dport 67 counter drop comment "c:6341294ddd"
+		udp dport 67 counter drop comment "c:c9af6871fa"
+		tcp dport 68 counter drop comment "c:36b53586be"
+		udp dport 68 counter drop comment "c:47b139a83b"
+		tcp dport 111 counter drop comment "c:76cf025f6f"
+		udp dport 111 counter drop comment "c:075b65dfa5"
+		tcp dport 113 counter drop comment "c:8f14c5a99d"
+		udp dport 113 counter drop comment "c:2eafb50763"
+		tcp dport 135-139 counter drop comment "c:918c63a557"
+		udp dport 135-139 counter drop comment "c:5cef5da0ba"
+		tcp dport 445 counter drop comment "c:5fb584574e"
+		udp dport 445 counter drop comment "c:6cb097b764"
+		tcp dport 500 counter drop comment "c:723ffc93d6"
+		udp dport 500 counter drop comment "c:9efe9c6c26"
+		tcp dport 513 counter drop comment "c:af2b23215a"
+		udp dport 513 counter drop comment "c:909fb41de7"
+		tcp dport 520 counter drop comment "c:e8245cb93b"
+		udp dport 520 counter drop comment "c:519a738dcc"
+		meta l4proto tcp limit rate 30/minute burst 5 packets counter log prefix "Firewall: *TCP6IN Blocked* " comment "c:e1b2625017"
+		meta l4proto udp limit rate 30/minute burst 5 packets counter log prefix "Firewall: *UDP6IN Blocked* " comment "c:c92ba20429"
+		meta l4proto icmpv6 limit rate 30/minute burst 5 packets counter log prefix "Firewall: *ICMP6IN Blocked* " comment "c:a436059aea"
+		counter drop comment "c:fd3e346c03"
+	}
+	chain LOGDROPOUT {
+		tcp flags & (syn|rst|ack|fin) == (syn) limit rate 30/minute burst 5 packets counter log prefix "Firewall: *TCP6OUT Blocked* " flags skuid comment "c:4a1ced824c"
+		meta l4proto udp limit rate 30/minute burst 5 packets counter log prefix "Firewall: *UDP6OUT Blocked* " flags skuid comment "c:7367bde137"
+		meta l4proto icmpv6 limit rate 30/minute burst 5 packets counter log prefix "Firewall: *ICMP6OUT Blocked* " flags skuid comment "c:d5cebb5050"
+		counter reject comment "c:f6eeaf80ad"
+	}
+	chain DENYIN {
+		iifname != "lo" ip6 saddr 2001:db8::/32 counter drop comment "c:5f69d14d0b"
+	}
+	chain DENYOUT {
+		oifname != "lo" ip6 daddr 2001:db8::/32 counter jump LOGDROPOUT comment "c:f78c76a64f"
+	}
+	chain ALLOWIN {
+		iifname != "lo" ip6 saddr 2001:db8::1 counter accept comment "c:b0d22573fb"
+	}
+	chain ALLOWOUT {
+		oifname != "lo" ip6 daddr 2001:db8::1 counter accept comment "c:9af1b0760e"
+	}
+	chain LOCALINPUT {
+		iifname != "lo" counter jump ALLOWIN comment "c:93c9e6bf50"
+		iifname != "lo" counter jump DENYIN comment "c:e0c21e81d3"
+	}
+	chain LOCALOUTPUT {
+		oifname != "lo" counter jump ALLOWOUT comment "c:ecea4e1893"
+		oifname != "lo" counter jump DENYOUT comment "c:dff921395b"
+	}
+	chain INVDROP {
+		counter drop comment "c:fd3e346c03"
+	}
+	chain INVALID {
+		ct state invalid counter jump INVDROP comment "c:49fa06260a"
+		tcp flags & (fin|syn|rst|psh|ack|urg) == 0x0 counter jump INVDROP comment "c:1f278575c1"
+		tcp flags & (fin|syn|rst|psh|ack|urg) == (fin|syn|rst|psh|ack|urg) counter jump INVDROP comment "c:dcbe415ece"
+		tcp flags & (syn|fin) == (syn|fin) counter jump INVDROP comment "c:a6d46b84e6"
+		tcp flags & (syn|rst) == (syn|rst) counter jump INVDROP comment "c:bb13e6902f"
+		tcp flags & (fin|rst) == (fin|rst) counter jump INVDROP comment "c:c906e2a7d6"
+		tcp flags & (ack|fin) == (fin) counter jump INVDROP comment "c:a52527e725"
+		tcp flags & (ack|psh) == (psh) counter jump INVDROP comment "c:34d6214382"
+		tcp flags & (ack|urg) == (urg) counter jump INVDROP comment "c:112bc8358c"
+		tcp flags & (syn|rst|ack|fin) != (syn) ct state new counter jump INVDROP comment "c:f6d8758800"
+	}
+}
