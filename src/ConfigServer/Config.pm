@@ -241,6 +241,7 @@ sub loadconfig
 	#
 	#	LF_IPSET is supported: with this backend it means native nft sets (no
 	#	ipset binary needed). LF_IPSET_HASHSIZE / LF_IPSET_MAXELEM do not apply.
+	#	CONNLIMIT is supported: each rule gets a dynamic set with `ct count over N`.
 	#
 	#	These need nftables constructs that are not implemented (see
 	#	docs/nftables/). Rather than letting csf fail half way through a start,
@@ -248,7 +249,6 @@ sub loadconfig
 	#
 	#		PORTFLOOD		Phase 4 (-m recent)
 	#		PORTKNOCKING	Phase 4 (-m recent)
-	#		CONNLIMIT		Phase 4 (-m connlimit)
 	#		USE_FTPHELPER	Phase 4 (conntrack helper)
 	#		TARPIT			no nftables equivalent; falls back to DROP
 	# #
@@ -261,7 +261,6 @@ sub loadconfig
 		(
 			[ 'PORTFLOOD',     '', 'needs -m recent, planned for a later phase' ],
 			[ 'PORTKNOCKING',  '', 'needs -m recent, planned for a later phase' ],
-			[ 'CONNLIMIT',     '', 'needs -m connlimit, planned for a later phase' ],
 			[ 'USE_FTPHELPER', 0,  'needs the conntrack helper, planned for a later phase' ],
 		);
 

@@ -72,9 +72,17 @@
 #       nft rejects overlapping intervals (ipset did not), so elements are
 #       merged to a canonical non-overlapping list before they are loaded.
 #
+#   Connection limits (-m connlimit --connlimit-above N, used by CONNLIMIT)
+#       Each such rule gets its own dynamic set keyed on the source address,
+#       and the match becomes `add @connlimit_<hash> { ip saddr ct count over N }`.
+#       One set per rule because iptables counts per rule (so "22;8" and "80;50"
+#       do not share a count). The set name is a hash of the rule's other
+#       matches, so the same rule always maps to the same set. Only
+#       --connlimit-above on the source address is supported (all csf emits).
+#
 #   Not yet supported (translation fails with a clear message, and Config.pm
 #   disables the related csf features for this backend):
-#       -m recent, -m connlimit, FTP helper     Phase 4
+#       -m recent, FTP helper                   Phase 4
 # #
 
 package ConfigServer::Firewall::NFT;
@@ -93,6 +101,7 @@ sub label       { return 'nftables' }
 sub implemented { return 1 }
 
 use constant TABLE_NAME => 'csf';
+use constant CONNLIMIT_SIZE => 65535;     # entries (source addresses) per connlimit set
 
 my %FAMILY_KW = ( 4 => 'ip', 6 => 'ip6' );
 
@@ -270,6 +279,7 @@ sub translate
 #                   key         short hash of text, used in the comment tag
 #                   jump        nft chain this rule jumps to (undef if none)
 #                   sets        names of the sets the rule refers to
+#                   dynsets     names of the connlimit sets the rule needs (a subset of sets)
 # #
 
 sub _translate_tokens
@@ -325,8 +335,9 @@ sub _translate_tokens
 
     if ( $verb =~ /^[AID]$/ )
     {
-        my ( $text, $jump, $sets ) = $self->_spec( $fam, $table, \@spec );
+        my ( $text, $jump, $sets, $dyn ) = $self->_spec( $fam, $table, \@spec );
         $res->{sets}    = $sets;
+        $res->{dynsets} = $dyn;
         $res->{text}    = $text;
         $res->{key}     = substr( sha1_hex( $text ), 0, 10 );
         $res->{jump}    = $jump;
@@ -338,7 +349,7 @@ sub _translate_tokens
 # #
 #   Spec › rule specification (everything after the chain name)
 #
-#   @returns    ( $rule_text, $jump_chain_or_undef, \@sets_referenced )
+#   @returns    ( $rule_text, $jump_chain_or_undef, \@sets_referenced, \@connlimit_sets_to_create )
 # #
 
 sub _spec
@@ -351,6 +362,7 @@ sub _spec
     my ( $proto, $implied, $neg, $limit );
     my ( $target, $topt );
     my @sets;                    # sets this rule refers to
+    my @dyn;                     # dynamic (connlimit) sets this rule needs created
 
     my $take = sub
     {
@@ -383,8 +395,8 @@ sub _spec
         elsif ( $o eq '-m' or $o eq '--match' )
         {
             my $m = $take->( $o );
-            if    ( $m =~ /^(?:recent|connlimit|helper)$/ ) { die "-m $m is not supported by the nftables backend yet\n" }
-            elsif ( $m !~ /^(?:tcp|udp|multiport|limit|state|conntrack|owner|hl|icmp|icmp6|comment|set)$/ ) { die "unsupported match module [$m]\n" }
+            if    ( $m =~ /^(?:recent|helper)$/ ) { die "-m $m is not supported by the nftables backend yet\n" }
+            elsif ( $m !~ /^(?:tcp|udp|multiport|limit|state|conntrack|owner|hl|icmp|icmp6|comment|set|connlimit)$/ ) { die "unsupported match module [$m]\n" }
         }
         elsif ( $o eq '--comment' )                      { $take->( $o ) }
 
@@ -397,6 +409,20 @@ sub _spec
             die "unsupported --match-set direction [$dir] (only src or dst)\n" unless $dir =~ /^(?:src|dst)$/;
             push @f, "$ip " . ( $dir eq 'src' ? 'saddr' : 'daddr' ) . " $op\@$set";
             push @sets, $set;
+        }
+
+        # -- connection limit (-m connlimit --connlimit-above N) ---------------
+        elsif ( $o eq '--connlimit-above' )
+        {
+            my $cnt = $take->( $o );
+            die "invalid --connlimit-above [$cnt]\n" unless $cnt =~ /^\d+$/;
+            die "negated --connlimit-above is not supported\n" if $n;
+            push @f, { connlimit => $cnt };         # named once the rest of the rule is known
+        }
+        elsif ( $o eq '--connlimit-saddr' )              { }     # the default
+        elsif ( $o =~ /^--connlimit-(?:upto|mask|daddr)$/ )
+        {
+            die "$o is not supported by the nftables backend (only --connlimit-above N per source address)\n";
         }
 
         # -- addresses / interfaces -------------------------------------------
@@ -509,7 +535,15 @@ sub _spec
     my @parts;
     foreach my $x ( @f )
     {
-        if    ( ref $x eq 'HASH' )   { push @parts, _limit( $x ) }
+        if    ( ref $x eq 'HASH' and exists $x->{connlimit} )
+        {
+            # one set per rule (iptables counts per rule); named by what precedes it, so it is stable
+            my $name = 'connlimit_' . substr( sha1_hex( join( '|', $fam, @parts, $x->{connlimit} ) ), 0, 8 );
+            push @parts, "add \@$name { $ip saddr ct count over $x->{connlimit} }";
+            push @sets, $name;
+            push @dyn, $name unless grep { $_ eq $name } @dyn;
+        }
+        elsif ( ref $x eq 'HASH' )   { push @parts, _limit( $x ) }
         elsif ( $x eq "\0PROTO" )    { push @parts, "meta l4proto $proto" unless $implied }
         else                         { push @parts, $x }
     }
@@ -524,7 +558,7 @@ sub _spec
         $jump = $jmp;
     }
 
-    return ( join( ' ', @parts ), $jump, \@sets );
+    return ( join( ' ', @parts ), $jump, \@sets, \@dyn );
 }
 
 # #
@@ -763,6 +797,13 @@ sub _model_apply
 
     my $rule = { text => $t->{text}, key => $t->{key}, jump => $t->{jump}, sets => $t->{sets} || [] };
 
+    foreach my $d ( @{ $t->{dynsets} || [] } )
+    {
+        next if exists $m->{sets}{ $d };
+        $m->{sets}{ $d } = { kind => 'connlimit', elems => {} };
+        push @{ $m->{setorder} }, $d;
+    }
+
     if ( $verb eq 'A' )
     {
         push @{ $c->{rules} }, $rule;
@@ -811,7 +852,8 @@ sub render
         # sets first: a rule can only refer to a set that is declared above it
         foreach my $sname ( @{ $m->{setorder} } )
         {
-            push @out, $self->_render_set( $fam, $sname, [ values %{ $m->{sets}{ $sname }{elems} } ] );
+            if ( ( $m->{sets}{ $sname }{kind} // '' ) eq 'connlimit' ) { push @out, $self->_render_connlimit_set( $fam, $sname ) }
+            else { push @out, $self->_render_set( $fam, $sname, [ values %{ $m->{sets}{ $sname }{elems} } ] ) }
         }
 
         foreach my $name ( @{ $m->{order} } )
@@ -957,6 +999,15 @@ sub _live_stmts
         my ( $type, $hook, $prio ) = @{ $BASE{ $table }{ $t->{chain} } };
         return ( "add chain $kw $tb $nc { type $type hook $hook priority $prio; policy " . lc( $t->{policy} ) . "; }" );
     }
+    # a connlimit rule needs its counter set; `add set` is idempotent
+    if ( $verb =~ /^[AI]$/ )
+    {
+        foreach my $d ( @{ $t->{dynsets} || [] } )
+        {
+            push @pre, "add set $kw $tb $d { type " . ( $t->{family} == 6 ? 'ipv6_addr' : 'ipv4_addr' ) . "; size " . CONNLIMIT_SIZE . "; flags dynamic; }";
+        }
+    }
+
     if ( $verb eq 'A' ) { return ( @pre, "add rule $kw $tb $nc $t->{text} comment \"c:$t->{key}\"" ) }
     if ( $verb eq 'I' )
     {
@@ -1111,7 +1162,42 @@ sub save
 
     # terse => 1 leaves out set elements (for listings); persistence keeps them
     my ( $out, $st ) = $self->_nft( undef, ( $opt{terse} ? ( '-t' ) : () ), 'list', 'table', $FAMILY_KW{ $family }, TABLE_NAME );
-    return ( defined $st and $st == 0 ) ? @{ $out } : ();
+    return () unless defined $st and $st == 0;
+
+    return _drop_connlimit_state( @{ $out } );
+}
+
+# The live counters of the connlimit sets are connection state, not configuration: they must not
+# be written to a saved ruleset (they could not be loaded again, and would be stale anyway).
+# Keeps the set declaration, drops its `elements = { ... }` block.
+sub _drop_connlimit_state
+{
+    my @in = @_;
+    my @out;
+    my ( $in_set, $skip, $depth ) = ( 0, 0, 0 );
+
+    foreach my $l ( @in )
+    {
+        if ( $skip )
+        {
+            $depth += ( () = $l =~ /\{/g ) - ( () = $l =~ /\}/g );
+            $skip = 0 if $depth <= 0;
+            next;
+        }
+
+        if ( $l =~ /^\s*set\s+connlimit_\w+\s*\{/ ) { $in_set = 1 }
+        elsif ( $in_set and $l =~ /^\s*\}\s*$/ )      { $in_set = 0 }
+        elsif ( $in_set and $l =~ /^\s*elements\s*=\s*\{/ )
+        {
+            $depth = ( () = $l =~ /\{/g ) - ( () = $l =~ /\}/g );
+            $skip  = 1 if $depth > 0;
+            next;
+        }
+
+        push @out, $l;
+    }
+
+    return @out;
 }
 
 sub restore
@@ -1326,6 +1412,20 @@ sub _render_set
 # #
 #   Sets › batch mode (the model)
 # #
+
+# A dynamic set that holds the per-source connection counters of one connlimit rule.
+# `flags dynamic,timeout` is rejected by the kernel for ct count (checked on Alma 10), so no timeout.
+sub _connlimit_decl
+{
+    my ( $fam, $name ) = @_;
+    return ( "\tset $name {", "\t\ttype " . ( $fam == 6 ? 'ipv6_addr' : 'ipv4_addr' ), "\t\tsize " . CONNLIMIT_SIZE, "\t\tflags dynamic", "\t}" );
+}
+
+sub _render_connlimit_set
+{
+    my ( $self, $fam, $name ) = @_;
+    return _connlimit_decl( $fam, $name );
+}
 
 sub _bset
 {
@@ -1593,6 +1693,7 @@ sub set_find
     {
         next unless $l =~ /^\s*set\s+(\w+)\s*\{/;
         my $name = $1;
+        next if $name =~ /^connlimit_/;         # per-rule connection counters, not address lists
 
         my ( undef, $s ) = $self->_nft( undef, 'get', 'element', $kw, TABLE_NAME, $name, "{ $ip }" );
         push @hits, $name if defined $s and $s == 0;

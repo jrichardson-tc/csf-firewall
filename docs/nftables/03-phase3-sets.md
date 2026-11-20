@@ -79,7 +79,7 @@ Elements are part of `nft list table`, so `csf --initdown/--initup` already carr
 - `LF_IPSET` is no longer switched off for nft.
 - `LF_IPSET_HASHSIZE` and `LF_IPSET_MAXELEM` have no meaning for nft sets and are ignored (nft sets size
   themselves).
-- Still switched off for nft until Phase 4: `PORTFLOOD`, `PORTKNOCKING`, `CONNLIMIT`, `USE_FTPHELPER`;
+- Still switched off for nft until Phase 4: `PORTFLOOD`, `PORTKNOCKING`, `USE_FTPHELPER` (`CONNLIMIT` landed, see `04-phase4-native-features.md`);
   `TARPIT` still falls back to `DROP`.
 
 ## Verification done
