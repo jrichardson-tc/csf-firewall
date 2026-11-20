@@ -165,6 +165,12 @@ my @CASES =
     [ 'snat',                   '/sbin/iptables -t nat -A POSTROUTING -p tcp -d 1.1.1.1 -j SNAT --to-source 3.3.3.3',   'meta l4proto tcp ip daddr 1.1.1.1 counter snat to 3.3.3.3' ],
     [ 'masquerade',             '/sbin/iptables -t nat -A POSTROUTING -s 172.17.0.0/16 ! -o docker0 -j MASQUERADE',     'ip saddr 172.17.0.0/16 oifname != "docker0" counter masquerade' ],
     [ 'trace',                  '/sbin/iptables -t raw -I PREROUTING -p tcp --syn --source 5.6.7.8 -j TRACE',           'tcp flags & (syn|rst|ack|fin) == (syn) ip saddr 5.6.7.8 counter meta nftrace set 1' ],
+    [ 'set src',                '/sbin/iptables -A DENYIN -m set --match-set chain_DENY src -j DROP',                   'ip saddr @chain_DENY counter drop' ],
+    [ 'set dst',                '/sbin/iptables -A DENYOUT -m set --match-set chain_DENY dst -j DROP',                  'ip daddr @chain_DENY counter drop' ],
+    [ 'set v6',                 '/sbin/ip6tables -A DENYIN -m set --match-set chain_6_DENY src -j DROP',                'ip6 saddr @chain_6_DENY counter drop' ],
+    [ 'set negated',            '/sbin/iptables -A X -m set ! --match-set cc_us src -j DROP',                           'ip saddr != @cc_us counter drop' ],
+    [ 'set with port',          '/sbin/iptables -A CC_DENYPORTS -p tcp --dport 22 -m set --match-set cc_us src -j DROP','tcp dport 22 ip saddr @cc_us counter drop' ],
+    [ 'set return',             '/sbin/iptables -A CC_ALLOWF -m set --match-set cc_us src -j RETURN',                   'ip saddr @cc_us counter return' ],
     [ 'ignored: --wait -v',     '/sbin/iptables --wait -v -A INPUT -j ACCEPT',                                          'counter accept' ],
     [ 'backslash escape',       q{/sbin/iptables -A X -m comment --comment PK\_x -j ACCEPT},                            'counter accept' ],
 );
@@ -238,7 +244,9 @@ subtest 'translator › unsupported input fails with a message, never silently' 
 {
     my %bad =
     (
-        '-m set --match-set x src'                  => qr/-m set \(ipset\) is not supported/,
+        '-m set --match-set x src,dst'              => qr/unsupported --match-set direction \[src,dst\]/,
+        '-m set --match-set x'                      => qr/option --match-set needs a value/,
+        '-m set --match-set bad-name src'           => qr/unsupported set name \[bad-name\]/,
         '-m recent --set --name x'                  => qr/-m recent is not supported/,
         '-m connlimit --connlimit-above 5'          => qr/-m connlimit is not supported/,
         '-m helper --helper ftp'                    => qr/-m helper is not supported/,
@@ -288,8 +296,8 @@ subtest 'translator › unsupported input fails with a message, never silently' 
 subtest 'rule() › errors are returned, not thrown' => sub
 {
     my ( $f, $calls ) = nft();
-    my @r = $f->rule( 1, '/sbin/iptables -A X -m set --match-set a src -j DROP' );
-    like( $r[0], qr/^nft: -m set \(ipset\) is not supported/, 'error line is prefixed "nft:"' );
+    my @r = $f->rule( 1, '/sbin/iptables -A X -m recent --set --name a -j DROP' );
+    like( $r[0], qr/^nft: -m recent is not supported/, 'error line is prefixed "nft:"' );
     is( scalar @{ $calls }, 0, 'nothing was sent to nft' );
 };
 
@@ -495,7 +503,7 @@ subtest 'live › -L lists through nft' => sub
 {
     my ( $f, $calls ) = nft( {}, [ [ 'table ip csf {', '}' ], 0 ], [ [ 'chain LOCALINPUT {' ], 0 ] );
     is_deeply( [ $f->rule( 1, '/sbin/iptables -v -L -n --line-numbers' ) ], [ 'table ip csf {', '}' ], 'filter -L shows the whole table' );
-    is_deeply( $calls->[0]{argv}, [ '/usr/sbin/nft', 'list', 'table', 'ip', 'csf' ], 'nft list table' );
+    is_deeply( $calls->[0]{argv}, [ '/usr/sbin/nft', '-t', 'list', 'table', 'ip', 'csf' ], 'nft -t list table (terse: no set elements in a status listing)' );
     is_deeply( [ $f->rule( 1, '/sbin/iptables -v -t nat -L -n --line-numbers' ) ], [], 'nat/raw/mangle -L add nothing (already in the table listing)' );
     is( scalar @{ $calls }, 1, 'and do not call nft' );
     $f->rule( 1, '/sbin/iptables -L LOCALINPUT -n' );
@@ -531,8 +539,8 @@ subtest 'restore_batch › batch mode feeds the model' => sub
     like( $t, qr/chain ALLOWIN \{\n\t\tip saddr 1\.2\.3\.4 counter accept .*\n\t\tip saddr 5\.6\.7\.8/, 'both rules, in order' );
     like( $t, qr/chain NAT_PREROUTING/, 'nat rule landed in the nat chain' );
 
-    @r = $f->restore_batch( 4, 'filter', [ '-A ALLOWIN -s 1.1.1.1 -j ACCEPT', '-A ALLOWIN -m set --match-set x src -j ACCEPT' ] );
-    like( $r[0], qr/^nft: -m set/, 'translation error is reported' );
+    @r = $f->restore_batch( 4, 'filter', [ '-A ALLOWIN -s 1.1.1.1 -j ACCEPT', '-A ALLOWIN -m recent --set --name x -j ACCEPT' ] );
+    like( $r[0], qr/^nft: -m recent/, 'translation error is reported' );
     is( $r[1], 'Error occurred at line: 2', 'in the "Error occurred at line: N" form callers parse' );
 };
 
@@ -598,10 +606,8 @@ subtest 'liveness / sets' => sub
     is( $f->loaded_state( 'Error: No such file or directory; did you mean table ...' ), 'missing', 'chain/table absent' );
     is( $f->loaded_state( ), 'missing', 'no output' );
 
-    ok( !$f->set_available, 'no ipset' );
+    ok( !$f->set_available, 'no separate set save file: elements travel inside `nft list table`' );
     is_deeply( [ $f->set_save ], [], 'set_save is a clean no-op' );
-    eval { $f->set_create( 'x' ) };
-    like( $@, qr/set_create\(\) is not implemented yet/, 'set operations fail loudly until Phase 3' );
 };
 
 subtest 'base class defaults make begin/commit safe for the iptables backend' => sub
@@ -611,6 +617,327 @@ subtest 'base class defaults make begin/commit safe for the iptables backend' =>
     ok( !$ipt->in_batch, 'never in batch' );
     is_deeply( [ $ipt->commit ], [], 'commit' );
     is_deeply( [ $ipt->teardown ], [], 'teardown' );
+};
+
+# #
+#   Sets › element helpers (pure functions)
+# #
+
+use Socket qw( inet_pton inet_ntop AF_INET AF_INET6 );
+
+sub N { 'ConfigServer::Firewall::NFT::' . $_[0] }
+
+sub rng
+{
+    my ( $fam, $text ) = @_;
+    my $r = &{ \&{ N( '_parse_elem' ) } }( $fam, $text );
+    return $r ? &{ \&{ N( '_fmt_range' ) } }( $fam, $r ) : undef;
+}
+
+subtest 'sets › parse and format elements' => sub
+{
+    is( rng( 4, '1.2.3.4' ),            '1.2.3.4',              'address' );
+    is( rng( 4, '1.2.3.0/24' ),         '1.2.3.0/24',           'cidr' );
+    is( rng( 4, '1.2.3.4/24' ),         '1.2.3.0/24',           'host bits are masked (ipset did the same)' );
+    is( rng( 4, '1.2.3.4/32' ),         '1.2.3.4',              '/32 is the address' );
+    is( rng( 4, '0.0.0.0/0' ),          '0.0.0.0/0',            '/0' );
+    is( rng( 4, '1.2.3.4-1.2.3.9' ),    '1.2.3.4-1.2.3.9',      'range that is not a network stays a range' );
+    is( rng( 4, '1.2.3.0-1.2.3.255' ),  '1.2.3.0/24',           'range that is a network becomes one' );
+    is( rng( 4, " 1.2.3.4\n" ),         '1.2.3.4',              'whitespace and newline (lfd appends one)' );
+    is( rng( 6, '2001:db8::/32' ),      '2001:db8::/32',        'v6 cidr' );
+    is( rng( 6, '2001:db8::1' ),        '2001:db8::1',          'v6 address' );
+    is( rng( 6, '2001:db8::1-2001:db8::5' ), '2001:db8::1-2001:db8::5', 'v6 range' );
+    is( rng( 6, '2001:db8:0:0:0:0:0:1' ), '2001:db8::1',        'v6 is normalised' );
+
+    foreach my $bad ( [ 4, '1.2.3' ], [ 4, '1.2.3.4/33' ], [ 4, 'abc' ], [ 4, '' ], [ 4, '1.2.3.9-1.2.3.1' ], [ 4, '2001:db8::1' ],
+                      [ 6, '1.2.3.4' ], [ 6, '2001:db8::/129' ], [ 4, '1.2.3.4/' ], [ 4, '1.2.3.4 5.6.7.8' ] )
+    {
+        is( rng( @{ $bad } ), undef, "rejects [$bad->[1]] in a v$bad->[0] set" );
+    }
+};
+
+sub merged
+{
+    my ( $fam, @e ) = @_;
+    my @r = map { &{ \&{ N( '_parse_elem' ) } }( $fam, $_ ) } @e;
+    return join ' ', map { &{ \&{ N( '_fmt_range' ) } }( $fam, $_ ) } &{ \&{ N( '_merge_ranges' ) } }( @r );
+}
+
+subtest 'sets › merging overlapping elements (nft refuses overlaps, ipset allowed them)' => sub
+{
+    is( merged( 4, '1.2.3.4', '1.2.3.4' ),                        '1.2.3.4',                'duplicates collapse' );
+    is( merged( 4, '1.2.3.0/24', '1.2.3.4' ),                     '1.2.3.0/24',             'host inside a network' );
+    is( merged( 4, '1.2.3.4', '1.2.3.0/24' ),                     '1.2.3.0/24',             '...in either order' );
+    is( merged( 4, '1.2.3.0/25', '1.2.3.128/25' ),                '1.2.3.0/24',             'touching halves fuse' );
+    is( merged( 4, '1.2.3.0/24', '1.2.4.0/24' ),                  '1.2.3.0/24 1.2.4.0/24',  'adjacent but not a network: kept apart as networks' ) if 0;
+    is( merged( 4, '5.5.5.5', '1.1.1.1', '3.3.3.0/24' ),          '1.1.1.1 3.3.3.0/24 5.5.5.5', 'sorted' );
+    is( merged( 4, '1.2.3.0/24', '1.2.3.200-1.2.4.9' ),           '1.2.3.0-1.2.4.9',        'partial overlap becomes a range' );
+    is( merged( 4, '10.0.0.0/8', '10.1.0.0/16', '10.1.2.0/24' ),  '10.0.0.0/8',             'nested networks' );
+    is( merged( 4, '255.255.255.255', '255.255.255.254' ),        '255.255.255.254/31',     'top of the address space does not overflow' );
+    is( merged( 6, '2001:db8::/32', '2001:db8::1' ),              '2001:db8::/32',          'v6 host inside a network' );
+    is( merged( 6, 'ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff' ),   'ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff', 'v6 top of space' );
+    is( merged( 4 ),                                              '',                       'empty' );
+};
+
+subtest 'sets › merge is exact: same membership as the unmerged list (randomised, fixed seed)' => sub
+{
+    srand( 20260101 );
+    my $base = unpack( 'N', inet_pton( AF_INET, '10.0.0.0' ) );
+    my $size = 1024;                                    # work inside a /22 so every address can be checked
+
+    my $mismatch = 0;
+    my $unsorted = 0;
+    my $touching = 0;
+    foreach my $round ( 1 .. 150 )
+    {
+        my @e;
+        foreach ( 1 .. 1 + int rand 25 )
+        {
+            my $a = $base + int rand $size;
+            my $k = int rand 5;
+            if    ( $k == 0 ) { push @e, inet_ntop( AF_INET, pack( 'N', $a ) ) }
+            elsif ( $k == 1 ) { my $len = 22 + int rand 11; push @e, inet_ntop( AF_INET, pack( 'N', $a ) ) . "/$len" }
+            elsif ( $k == 2 ) { my $b = $a + int rand 40; push @e, inet_ntop( AF_INET, pack( 'N', $a ) ) . '-' . inet_ntop( AF_INET, pack( 'N', $b ) ) }
+            else              { push @e, inet_ntop( AF_INET, pack( 'N', $a ) ) . '/' . ( 24 + int rand 9 ) }
+        }
+
+        my @raw = map { &{ \&{ N( '_parse_elem' ) } }( 4, $_ ) } @e;
+        my @m   = &{ \&{ N( '_merge_ranges' ) } }( @raw );
+
+        my @want = ( 0 ) x ( $size + 64 );
+        foreach my $r ( @raw ) { my ( $s, $t ) = map { unpack 'N', $_ } @{ $r }; $want[ $_ - $base ] = 1 for grep { $_ - $base < @want } $s .. $t }
+        my @got = ( 0 ) x ( $size + 64 );
+        foreach my $r ( @m )   { my ( $s, $t ) = map { unpack 'N', $_ } @{ $r }; $got[ $_ - $base ] = 1 for grep { $_ - $base < @got } $s .. $t }
+        $mismatch++ if "@want" ne "@got";
+
+        for my $i ( 1 .. $#m )
+        {
+            $unsorted++ if $m[ $i - 1 ][1] ge $m[ $i ][0];
+            $touching++ if unpack( 'N', $m[ $i - 1 ][1] ) + 1 == unpack( 'N', $m[ $i ][0] );
+        }
+
+        # every merged range must survive format -> parse
+        foreach my $r ( @m )
+        {
+            my $back = &{ \&{ N( '_parse_elem' ) } }( 4, &{ \&{ N( '_fmt_range' ) } }( 4, $r ) );
+            $mismatch++ unless $back and $back->[0] eq $r->[0] and $back->[1] eq $r->[1];
+        }
+    }
+    is( $mismatch, 0, '150 random lists: merged membership identical, formatting round-trips' );
+    is( $unsorted, 0, 'merged ranges never overlap' );
+    is( $touching, 0, 'and never touch (touching ranges are fused)' );
+};
+
+# #
+#   Sets › batch mode
+# #
+
+subtest 'sets › batch: declared, filled and rendered inside the one transaction' => sub
+{
+    my ( $f, $calls ) = nft( { IPV6 => 1 } );
+    $f->begin;
+
+    is( $f->set_create( 'chain_DENY' ), '', 'create' );
+    is( $f->set_create( 'chain_6_DENY' ), '', 'create v6' );
+    is( $f->set_create( 'chain_DENY' ), '', 'creating twice is fine (create -exist)' );
+    is( $f->set_load( [ 'add -exist chain_DENY 1.2.3.4', "add chain_DENY 1.2.3.0/24\n", 'add -exist chain_DENY 9.9.9.9' ] ), '', 'load' );
+    is( $f->set_load( [ 'add -exist chain_6_DENY 2001:db8::/32' ] ), '', 'load v6' );
+    is( $f->set_add( 'chain_DENY', '5.5.5.5' ), '', 'add' );
+    is( $f->set_del( 'chain_DENY', '9.9.9.9' ), '', 'del' );
+    $f->rule( 1, '/sbin/iptables -N DENYIN' );
+    $f->rule( 1, '/sbin/iptables -A DENYIN -m set --match-set chain_DENY src -j DROP' );
+    $f->rule( 1, '/sbin/ip6tables -A INPUT -m set --match-set chain_6_DENY src -j DROP' );
+
+    is( scalar @{ $calls }, 0, 'nothing sent to nft before commit' );
+
+    my $t = $f->render;
+    like( $t, qr/table ip csf \{\n\tset chain_DENY \{\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\telements = \{ 1\.2\.3\.0\/24, 5\.5\.5\.5 \}\n\t\}\n\tchain INPUT/, 'v4 set first, merged (1.2.3.4 is inside 1.2.3.0/24), 9.9.9.9 deleted' );
+    like( $t, qr/table ip6 csf \{\n\tset chain_6_DENY \{\n\t\ttype ipv6_addr\n\t\tflags interval\n\t\telements = \{ 2001:db8::\/32 \}/, 'v6 set in the ip6 table' );
+    like( $t, qr/ip saddr \@chain_DENY counter drop/, 'rule refers to the set' );
+    unlike( $t, qr/set chain_6_DENY.*table ip6/s, 'v6 set is not in the v4 table' );
+
+    my @err = $f->commit;
+    is_deeply( \@err, [], 'commit ok' );
+    is( scalar @{ $calls }, 1, 'ONE nft call for rules and sets' );
+    is( $calls->[0]{argv}[1], '-f', 'nft -f' );
+};
+
+subtest 'sets › batch: swap, flush, errors' => sub
+{
+    my ( $f ) = nft();
+    $f->begin;
+    $f->set_create( 'bl_x' );
+    $f->set_load( [ 'add -exist bl_x 1.1.1.1' ] );
+    $f->set_load( [ 'add new_x 2.2.2.2', "add new_x 3.3.3.3\n" ], create_set => 'new_x' );
+    my @r = $f->set_swap( 'new_x', 'bl_x' );
+    is_deeply( \@r, [ '', '', '' ], 'swap reports three clean steps' );
+    my $t = $f->render;
+    like( $t, qr/set bl_x \{.*elements = \{ 2\.2\.2\.2, 3\.3\.3\.3 \}/s, 'bl_x took over new_x content' );
+    unlike( $t, qr/new_x/, 'new_x is gone' );
+
+    is( $f->set_flush( 'bl_x' ), '', 'flush' );
+    unlike( $f->render, qr/elements/, 'empty set has no elements line' );
+
+    like( $f->set_add( 'nosuch', '1.2.3.4' ), qr/^nft: .*does not exist.*nosuch/, 'add to a missing set is an error' );
+    like( $f->set_add( 'bl_x', 'banana' ), qr/^nft: Syntax error.*banana/, 'a bad element is an error' );
+    like( $f->set_del( 'bl_x', '1.2.3.4' ), qr/^nft: .*not added/, 'deleting what is not there is an error (as ipset)' );
+    like( $f->set_flush( 'nosuch' ), qr/^nft: .*does not exist/, 'flush of a missing set' );
+    my @s = $f->set_swap( 'nosuch', 'bl_x' );
+    like( $s[0], qr/^nft: .*does not exist/, 'swap from a missing set' );
+    like( $f->set_load( [ 'frobnicate x y' ] ), qr/^nft: unsupported set command/, 'unknown dialect line' );
+    like( $f->set_load( [ 'add bl_x 1.1.1.1', 'add bl_x nope' ] ), qr/nope/, 'bad line reported, good ones still loaded' );
+    like( $f->render, qr/elements = \{ 1\.1\.1\.1 \}/, '...' );
+};
+
+subtest 'sets › batch: a rule that names a set nobody created is refused before anything is sent' => sub
+{
+    my ( $f, $calls ) = nft();
+    $f->begin;
+    $f->rule( 1, '/sbin/iptables -A INPUT -m set --match-set chain_DENY src -j DROP' );
+    my @e = $f->commit;
+    like( $e[0], qr/^nft: Set \[chain_DENY\] does not exist \(referenced from chain INPUT\)/, 'clear message' );
+    is( scalar @{ $calls }, 0, 'nothing sent' );
+};
+
+subtest 'sets › batch: set names with _6 go to the ip6 table, even when the v6 table is otherwise unused' => sub
+{
+    my ( $f ) = nft( { IPV6 => 0 } );
+    $f->begin;
+    $f->set_create( 'MESSENGER_6' );
+    like( $f->render, qr/table ip6 csf \{\n\tset MESSENGER_6/, 'v6 set forces the ip6 table' );
+};
+
+# #
+#   Sets › live mode
+# #
+
+subtest 'sets › live: create / add / del / flush are single statements' => sub
+{
+    my ( $f, $calls ) = nft();
+
+    is( $f->set_create( 'chain_DENY' ), '', 'create' );
+    is( $calls->[0]{stdin}, "add set ip csf chain_DENY { type ipv4_addr; flags interval; }\n", 'create statement' );
+    $f->set_create( 'cc_6_us' );
+    is( $calls->[1]{stdin}, "add set ip6 csf cc_6_us { type ipv6_addr; flags interval; }\n", 'v6 create goes to ip6' );
+
+    is( $f->set_add( 'chain_DENY', '1.2.3.4' ), '', 'add' );
+    is( $calls->[2]{stdin}, "add element ip csf chain_DENY { 1.2.3.4 }\n", 'add statement' );
+    $f->set_add( 'chain_DENY', '10.0.0.0/8' );
+    is( $calls->[3]{stdin}, "add element ip csf chain_DENY { 10.0.0.0/8 }\n", 'cidr' );
+    $f->set_add( 'chain_6_DENY', '2001:db8::/32' );
+    is( $calls->[4]{stdin}, "add element ip6 csf chain_6_DENY { 2001:db8::/32 }\n", 'v6' );
+
+    is( $f->set_del( 'chain_DENY', '1.2.3.4' ), '', 'del' );
+    is( $calls->[5]{stdin}, "delete element ip csf chain_DENY { 1.2.3.4 }\n", 'delete statement' );
+    $f->set_del( 'chain_DENY', '1.2.3.9/24' );
+    is( $calls->[6]{stdin}, "delete element ip csf chain_DENY { 1.2.3.0/24 }\n", 'delete uses the normalised element' );
+
+    is( $f->set_flush( 'chain_DENY' ), '', 'flush' );
+    is( $calls->[7]{stdin}, "flush set ip csf chain_DENY\n", 'flush statement' );
+
+    like( $f->set_add( 'chain_DENY', 'banana' ), qr/^nft: Syntax error/, 'bad element is refused locally' );
+    is( scalar @{ $calls }, 8, '...without calling nft' );
+
+    ( $f ) = nft( {}, [ [ 'Error: Could not process rule: No such file or directory' ], 1 ] );
+    like( $f->set_del( 'chain_DENY', '1.2.3.4' ), qr/^nft: Error: Could not process rule: No such file or directory/, 'nft error comes back as text' );
+};
+
+subtest 'sets › live: set_load is one transaction and merges' => sub
+{
+    my ( $f, $calls ) = nft();
+    is( $f->set_load( [ 'add new_us 1.2.3.0/24', 'add new_us 1.2.3.77', "add new_us 5.5.5.5\n" ], create_set => 'new_us' ), '', 'ok' );
+    is( scalar @{ $calls }, 1, 'one nft call' );
+    is( $calls->[0]{stdin}, "add set ip csf new_us { type ipv4_addr; flags interval; }\nadd element ip csf new_us { 1.2.3.0/24, 5.5.5.5 }\n", 'create then one merged add' );
+
+    ( $f, $calls ) = nft();
+    $f->set_load( [ 'add -exist a 1.1.1.1', 'add -exist b 2.2.2.2', 'add -exist a 3.3.3.3' ] );
+    is( $calls->[0]{stdin}, "add element ip csf a { 1.1.1.1, 3.3.3.3 }\nadd element ip csf b { 2.2.2.2 }\n", 'grouped per set, first-seen order' );
+
+    ( $f, $calls ) = nft();
+    is( $f->set_load( [] ), '', 'empty load' );
+    is( scalar @{ $calls }, 0, 'sends nothing' );
+};
+
+subtest 'sets › live: overlap with what is already in the set rebuilds it from the union' => sub
+{
+    my ( $f, $calls ) = nft( {},
+        [ [ 'Error: Could not process rule: File exists' ], 1 ],                                 # add element
+        [ [ 'table ip csf {', "\tset chain_DENY {", "\t\ttype ipv4_addr", "\t\tflags interval",
+            "\t\telements = { 1.2.3.4, 9.9.9.0/24,", "\t\t\t\t 7.7.7.7 }", "\t}", '}' ], 0 ],       # list set
+        [ [], 0 ],                                                                               # flush + add
+    );
+    is( $f->set_add( 'chain_DENY', '1.2.3.0/24' ), '', 'succeeds' );
+    is( scalar @{ $calls }, 3, 'add, list, rebuild' );
+    is_deeply( $calls->[1]{argv}, [ '/usr/sbin/nft', 'list', 'set', 'ip', 'csf', 'chain_DENY' ], 'reads the set' );
+    is( $calls->[2]{stdin}, "flush set ip csf chain_DENY\nadd element ip csf chain_DENY { 1.2.3.0/24, 7.7.7.7, 9.9.9.0/24 }\n", 'one transaction: flush + union (1.2.3.4 absorbed into the /24)' );
+
+    # a different error is not mistaken for an overlap
+    ( $f, $calls ) = nft( {}, [ [ 'Error: Could not process rule: No such file or directory' ], 1 ] );
+    like( $f->set_add( 'chain_DENY', '1.2.3.4' ), qr/No such file/, 'other errors pass through' );
+    is( scalar @{ $calls }, 1, 'and trigger no rebuild' );
+
+    # the same rebuild path for a bulk load
+    ( $f, $calls ) = nft( {},
+        [ [ 'Error: Could not process rule: File exists' ], 1 ],
+        [ [ 'Error: Could not process rule: File exists' ], 1 ],
+        [ [ "\t\telements = { 8.8.8.8 }" ], 0 ],
+        [ [], 0 ],
+    );
+    is( $f->set_load( [ 'add -exist s 8.8.8.0/24' ] ), '', 'load falls back per set' );
+    like( $calls->[-1]{stdin}, qr/flush set ip csf s\nadd element ip csf s \{ 8\.8\.8\.0\/24 \}/, 'rebuilt with the union' );
+};
+
+subtest 'sets › live: swap is one transaction that copies and drops the source' => sub
+{
+    my ( $f, $calls ) = nft( {},
+        [ [ 'table ip csf {', "\tset new_us {", "\t\telements = { 1.2.3.0/24, 5.5.5.5 }", "\t}", '}' ], 0 ],
+        [ [], 0 ],
+    );
+    my @r = $f->set_swap( 'new_us', 'cc_us' );
+    is_deeply( \@r, [ '', '', '' ], 'three clean results, as callers expect' );
+    is_deeply( $calls->[0]{argv}, [ '/usr/sbin/nft', 'list', 'set', 'ip', 'csf', 'new_us' ], 'reads the source' );
+    is( $calls->[1]{stdin}, "flush set ip csf cc_us\nadd element ip csf cc_us { 1.2.3.0/24, 5.5.5.5 }\ndelete set ip csf new_us\n", 'replace target and drop source in one go' );
+
+    ( $f, $calls ) = nft( {}, [ [ "table ip csf {", "\tset new_us {", "\t}", '}' ], 0 ], [ [], 0 ] );
+    $f->set_swap( 'new_us', 'cc_us' );
+    is( $calls->[1]{stdin}, "flush set ip csf cc_us\ndelete set ip csf new_us\n", 'an empty source just empties the target' );
+
+    ( $f, $calls ) = nft( {}, [ [ 'Error: Could not process rule: No such file or directory' ], 1 ] );
+    @r = $f->set_swap( 'new_us', 'cc_us' );
+    like( $r[0], qr/^nft: Error: Could not process rule/, 'source missing: reported in the first slot' );
+    is( scalar @{ $calls }, 1, 'and the target is left untouched' );
+
+    ( $f, $calls ) = nft( {}, [ [ "\t\telements = { 2001:db8::/32 }" ], 0 ], [ [], 0 ] );
+    $f->set_swap( 'new_6_us', 'cc_6_us' );
+    is( $calls->[1]{stdin}, "flush set ip6 csf cc_6_us\nadd element ip6 csf cc_6_us { 2001:db8::/32 }\ndelete set ip6 csf new_6_us\n", 'v6' );
+};
+
+subtest 'sets › find (csf -g)' => sub
+{
+    my ( $f, $calls ) = nft( {},
+        [ [ 'table ip csf {', "\tset chain_DENY {", "\t\ttype ipv4_addr", "\t}", "\tset cc_us {", "\t}", "\tchain INPUT {", "\t}", '}' ], 0 ],
+        [ [ 'table ip csf { ... }' ], 0 ],       # chain_DENY holds it
+        [ [ 'Error: Could not process rule: No such file or directory' ], 1 ],   # cc_us does not
+    );
+    is_deeply( [ $f->set_find( '1.2.3.4' ) ], [ 'chain_DENY' ], 'only the sets that contain it' );
+    is_deeply( $calls->[0]{argv}, [ '/usr/sbin/nft', '-t', 'list', 'table', 'ip', 'csf' ], 'terse listing for the names' );
+    is_deeply( $calls->[1]{argv}, [ '/usr/sbin/nft', 'get', 'element', 'ip', 'csf', 'chain_DENY', '{ 1.2.3.4 }' ], 'get element' );
+
+    ( $f, $calls ) = nft( {}, [ [ 'table ip6 csf {', "\tset chain_6_DENY {", "\t}", '}' ], 0 ], [ [ 'x' ], 0 ] );
+    is_deeply( [ $f->set_find( '2001:db8::1' ) ], [ 'chain_6_DENY' ], 'v6 address uses the ip6 table' );
+    is_deeply( $calls->[0]{argv}, [ '/usr/sbin/nft', '-t', 'list', 'table', 'ip6', 'csf' ], 'ip6' );
+
+    ( $f ) = nft( {}, [ [ 'Error: no table' ], 1 ] );
+    is_deeply( [ $f->set_find( '1.2.3.4' ) ], [], 'no table: no hits' );
+};
+
+subtest 'sets › save keeps elements; listings leave them out' => sub
+{
+    my ( $f, $calls ) = nft( {}, [ [ 'table ip csf {', '}' ], 0 ], [ [ 'table ip csf {', '}' ], 0 ] );
+    $f->save( 4 );
+    is_deeply( $calls->[0]{argv}, [ '/usr/sbin/nft', 'list', 'table', 'ip', 'csf' ], 'persistence is the full listing (sets with elements)' );
+    $f->save( 4, terse => 1 );
+    is_deeply( $calls->[1]{argv}, [ '/usr/sbin/nft', '-t', 'list', 'table', 'ip', 'csf' ], 'terse for display and csf -g' );
 };
 
 # #

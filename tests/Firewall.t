@@ -139,13 +139,6 @@ subtest 'interface › every backend provides the full contract' => sub
     is( $nft->name,  'nft',      'nft name' );
     is( $nft->label, 'nftables', 'nft label' );
 
-    # the set operations are Phase 3: until then they must fail loudly, never silently
-    for my $m ( qw( set_create set_load set_add set_del set_swap set_flush ) )
-    {
-        eval { $nft->$m( 'x', 'y', [] ) };
-        like( $@, qr/nftables backend: \Q$m\E\(\) is not implemented yet/, "nft->$m fails loudly, never silently" );
-    }
-
     # the base class stubs must also fail loudly for a backend that forgets a method
     my $bare = ConfigServer::Firewall::Base->new( { %CFG } );
     eval { $bare->set_add( 'a', 'b' ) };

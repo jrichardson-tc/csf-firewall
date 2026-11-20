@@ -9,6 +9,42 @@ STDIN-END
 CMD nft [-a] [list] [chain] [ip6] [csf] [DENYIN]
 CMD nft [-f] [-]
 STDIN-BEGIN nft
+add rule ip csf X ip saddr @s counter drop comment "c:fcde44528f"
+STDIN-END
+CMD nft [-f] [-]
+STDIN-BEGIN nft
+add set ip csf chain_DENY { type ipv4_addr; flags interval; }
+STDIN-END
+CMD nft [-f] [-]
+STDIN-BEGIN nft
+add set ip6 csf bl_6_X { type ipv6_addr; flags interval; }
+STDIN-END
+CMD nft [-f] [-]
+STDIN-BEGIN nft
+add set ip csf new_FOO { type ipv4_addr; flags interval; }
+add element ip csf new_FOO { 1.1.1.0/24, 2.2.2.0/24 }
+STDIN-END
+CMD nft [list] [set] [ip] [csf] [new_FOO]
+CMD nft [-f] [-]
+STDIN-BEGIN nft
+flush set ip csf bl_FOO
+add element ip csf bl_FOO { 1.2.3.0/24, 5.5.5.5 }
+delete set ip csf new_FOO
+STDIN-END
+CMD nft [-f] [-]
+STDIN-BEGIN nft
+add element ip csf chain_DENY { 1.2.3.4 }
+STDIN-END
+CMD nft [-f] [-]
+STDIN-BEGIN nft
+delete element ip csf chain_DENY { 1.2.3.4 }
+STDIN-END
+CMD nft [-f] [-]
+STDIN-BEGIN nft
+flush set ip csf chain_DENY
+STDIN-END
+CMD nft [-f] [-]
+STDIN-BEGIN nft
 insert rule ip csf CC_ALLOWF iifname "eth0" ct state established counter accept comment "c:73db78d6b8"
 STDIN-END
 CMD nft [-f] [-]

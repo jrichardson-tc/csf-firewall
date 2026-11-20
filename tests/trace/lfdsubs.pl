@@ -1,12 +1,12 @@
 # usage: perl lfdsubs.pl <lfd.pl> <old|new|nft> <srcdir> <fakebin> <outfile.pl>
 #   old / new : iptables backend before / after the refactor (ipset* + faststart subs)
-#   nft       : nftables backend (iptablescmd, syscommand, faststart), from lfd-nft.tmpl.pl
+#   nft       : nftables backend (iptablescmd, syscommand, faststart, ipset* -> native sets), from lfd-nft.tmpl.pl
 # Extracts the firewall-facing subs from an lfd.pl and writes a standalone scenario script.
 use strict; use warnings;
 my ($lfd, $mode, $srcdir, $fakebin, $outfile) = @ARGV;
 open my $fh, '<', $lfd or die; my $text = do { local $/; <$fh> }; close $fh;
 my $subs = '';
-my @want = $mode eq 'nft' ? qw(iptablescmd syscommand faststart) : qw(ipsetcreate ipsetrestore ipsetswap ipsetadd ipsetdel ipsetflush faststart);
+my @want = $mode eq 'nft' ? qw(iptablescmd syscommand faststart ipsetcreate ipsetrestore ipsetswap ipsetadd ipsetdel ipsetflush) : qw(ipsetcreate ipsetrestore ipsetswap ipsetadd ipsetdel ipsetflush faststart);
 for my $n (@want) {
   $text =~ /^(sub $n\b.*?^\})/ms or die "cannot extract $n from $lfd";
   $subs .= "$1\n\n";

@@ -103,6 +103,12 @@ done
 "$HERE/run.sh" "$new" nft_grep 0 nft -g 9.9.9.9
 if sed 's/\x1b\[[0-9;]*m//g' "$WORK/run/nft_grep/stdout.txt" | grep -q 'No matches found for 9.9.9.9 in nftables'; then ok "csf -g with no match says so"; else bad "csf -g no-match message"; fi
 
+# sets: -g reports which set holds the address, with the setting that fills it
+"$HERE/run.sh" "$new" nft_grep 0 nft -g 10.1.2.3
+if sed 's/\x1b\[[0-9;]*m//g' "$WORK/run/nft_grep/stdout.txt" | grep -q '^IPSET: Set:chain_DENY Match:10.1.2.3 Setting: File:/etc/csf/csf.deny$'; then ok "csf -g finds the address in the set and names csf.deny"; else bad "csf -g set match"; sed 's/\x1b\[[0-9;]*m//g' "$WORK/run/nft_grep/stdout.txt" | grep -n IPSET; fi
+"$HERE/run.sh" "$new" nft_grep 0 nft -g 9.9.9.9
+if sed 's/\x1b\[[0-9;]*m//g' "$WORK/run/nft_grep/stdout.txt" | grep -q '^IPSET: No matches found for 9.9.9.9$'; then ok "csf -g reports no set match"; else bad "csf -g no set match"; fi
+
 echo "nftables backend: feature matrix (each must load as ONE transaction and parse)"
 matrix() { # <name> <CONF_SET...>
   local name=$1; shift
@@ -121,7 +127,12 @@ matrix strict     DNS_STRICT=1 DNS_STRICT_NS=1 IPV6_ICMP_STRICT=1 ICMP_TIMESTAMP
 matrix nospi      LF_SPI=0 IPV6_SPI=0 USE_CONNTRACK=0
 matrix docker     DOCKER=1
 matrix messenger  MESSENGER=1 MESSENGER_HTTPS_IN=8888
-matrix unsupported 'LF_IPSET=1' 'PORTFLOOD=22;tcp;5;300' 'CONNLIMIT=22;5' 'USE_FTPHELPER=21' 'DROP=TARPIT'
+matrix noipset    LF_IPSET=0
+# the messenger run must have created its sets and referenced them
+if grep -q '^	set MESSENGER {$' "$WORK/run/nftm_messenger/rs.nft" && grep -q '@MESSENGER ' "$WORK/run/nftm_messenger/rs.nft"; then ok "messenger: sets declared and referenced in the same transaction"; else bad "messenger sets missing"; fi
+# without LF_IPSET there are no sets at all
+if ! grep -q '^	set ' "$WORK/run/nftm_noipset/rs.nft"; then ok "LF_IPSET=0: no sets, per-address rules (as before)"; else bad "LF_IPSET=0 still declared sets"; fi
+matrix unsupported 'PORTFLOOD=22;tcp;5;300' 'CONNLIMIT=22;5' 'USE_FTPHELPER=21' 'DROP=TARPIT'
 
 echo "lfd.pl nft path (iptablescmd / syscommand / faststart)"
 bash "$HERE/lfd-compare.sh" --nft "$new" "$GOLD" || fail=1
