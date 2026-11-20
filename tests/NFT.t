@@ -861,7 +861,8 @@ subtest 'sets › live: set_load is one transaction and merges' => sub
 subtest 'sets › live: overlap with what is already in the set rebuilds it from the union' => sub
 {
     my ( $f, $calls ) = nft( {},
-        [ [ 'Error: Could not process rule: File exists' ], 1 ],                                 # add element
+        # exact text measured on AlmaLinux 10.3 (kernel 6.12, nft 1.1.5); the old "File exists" guess was wrong
+        [ [ '/dev/stdin:1:36-50: Error: interval overlaps with an existing one', 'add element ip csf chain_DENY { 1.2.3.0/24 }', '                                    ^^^^^^^^^^^^^^' ], 1 ],   # add element
         [ [ 'table ip csf {', "\tset chain_DENY {", "\t\ttype ipv4_addr", "\t\tflags interval",
             "\t\telements = { 1.2.3.4, 9.9.9.0/24,", "\t\t\t\t 7.7.7.7 }", "\t}", '}' ], 0 ],       # list set
         [ [], 0 ],                                                                               # flush + add
@@ -876,7 +877,7 @@ subtest 'sets › live: overlap with what is already in the set rebuilds it from
     like( $f->set_add( 'chain_DENY', '1.2.3.4' ), qr/No such file/, 'other errors pass through' );
     is( scalar @{ $calls }, 1, 'and trigger no rebuild' );
 
-    # the same rebuild path for a bulk load
+    # the same rebuild path for a bulk load (older nft: "File exists")
     ( $f, $calls ) = nft( {},
         [ [ 'Error: Could not process rule: File exists' ], 1 ],
         [ [ 'Error: Could not process rule: File exists' ], 1 ],
