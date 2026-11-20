@@ -248,7 +248,12 @@ subtest 'translator › unsupported input fails with a message, never silently' 
         '-m set --match-set x'                      => qr/option --match-set needs a value/,
         '-m set --match-set bad-name src'           => qr/unsupported set name \[bad-name\]/,
         '-m recent --set --name x'                  => qr/-m recent is not supported/,
-        '-m connlimit --connlimit-above 5'          => qr/-m connlimit is not supported/,
+        '-m connlimit --connlimit-above x'          => qr/invalid --connlimit-above \[x\]/,
+        '-m connlimit --connlimit-above'            => qr/option --connlimit-above needs a value/,
+        '-m connlimit ! --connlimit-above 5'        => qr/negated --connlimit-above is not supported/,
+        '-m connlimit --connlimit-upto 5'           => qr/--connlimit-upto is not supported/,
+        '-m connlimit --connlimit-above 5 --connlimit-mask 24' => qr/--connlimit-mask is not supported/,
+        '-m connlimit --connlimit-above 5 --connlimit-daddr'   => qr/--connlimit-daddr is not supported/,
         '-m helper --helper ftp'                    => qr/-m helper is not supported/,
         '-m bogus'                                  => qr/unsupported match module \[bogus\]/,
         '--bogus-option'                            => qr/unsupported option \[--bogus-option\]/,
@@ -939,6 +944,146 @@ subtest 'sets › save keeps elements; listings leave them out' => sub
     is_deeply( $calls->[0]{argv}, [ '/usr/sbin/nft', 'list', 'table', 'ip', 'csf' ], 'persistence is the full listing (sets with elements)' );
     $f->save( 4, terse => 1 );
     is_deeply( $calls->[1]{argv}, [ '/usr/sbin/nft', '-t', 'list', 'table', 'ip', 'csf' ], 'terse for display and csf -g' );
+};
+
+# #
+#   Connection limits (-m connlimit --connlimit-above N)
+# #
+
+my $CL4 = '/sbin/iptables -A INPUT -p tcp --syn --dport 22 -m connlimit --connlimit-above 8 -j CONNLIMIT';
+my $CL6 = '/sbin/ip6tables -A INPUT -p tcp --syn --dport 22 -m connlimit --connlimit-above 8 -j CONNLIMIT';
+
+sub cl_name
+{
+    my ( $fw, $cmd ) = @_;
+    my $t = $fw->translate( $cmd );
+    return $t->{dynsets}[0];
+}
+
+subtest 'connlimit › translation' => sub
+{
+    my ( $f ) = nft( { IPV6 => 1 } );
+
+    my $t = $f->translate( $CL4 );
+    like( $t->{text}, qr/^tcp flags & \(syn\|rst\|ack\|fin\) == \(syn\) tcp dport 22 add \@(connlimit_[0-9a-f]{8}) \{ ip saddr ct count over 8 \} counter jump CONNLIMIT$/, 'v4: syn + port first, then the counter, then the jump' );
+    is( scalar @{ $t->{dynsets} }, 1, 'one dynamic set' );
+    is_deeply( $t->{sets}, $t->{dynsets}, 'and the rule refers to it' );
+    is( $t->{jump}, 'CONNLIMIT', 'jumps to the CONNLIMIT chain' );
+
+    like( $f->translate( $CL6 )->{text}, qr/add \@connlimit_[0-9a-f]{8} \{ ip6 saddr ct count over 8 \}/, 'v6 keys on ip6 saddr' );
+
+    # the set is per rule: iptables counts per rule, so ports must not share a counter
+    my $n22 = cl_name( $f, $CL4 );
+    is( cl_name( $f, $CL4 ), $n22, 'same rule, same set (stable across calls: live deletes depend on it)' );
+    isnt( cl_name( $f, '/sbin/iptables -A INPUT -p tcp --syn --dport 80 -m connlimit --connlimit-above 8 -j CONNLIMIT' ), $n22, 'other port, other set' );
+    isnt( cl_name( $f, '/sbin/iptables -A INPUT -p tcp --syn --dport 22 -m connlimit --connlimit-above 9 -j CONNLIMIT' ), $n22, 'other limit, other set' );
+    isnt( cl_name( $f, $CL6 ), $n22, 'v6 and v4 do not collide' );
+    is( cl_name( $f, '/sbin/iptables -A INPUT -p tcp --syn --dport 22 -m connlimit --connlimit-above 8 --connlimit-saddr -j CONNLIMIT' ), $n22, '--connlimit-saddr is the default and changes nothing' );
+    is( cl_name( $f, '/sbin/iptables -A INPUT -i eth0 -p tcp --syn --dport 22 -m connlimit --connlimit-above 8 -j CONNLIMIT' ) ne $n22, 1, 'an interface match is part of the rule identity' );
+
+    # order matters: the counter must come after the matches that select the traffic
+    my $txt = $f->translate( '/sbin/iptables -A INPUT -m connlimit --connlimit-above 3 -p tcp --dport 22 -j DROP' )->{text};
+    like( $txt, qr/^add \@connlimit_\w+ \{ ip saddr ct count over 3 \} (?:meta l4proto tcp )?tcp dport 22 counter drop$/, 'token order is preserved' );
+    like( $f->translate( '/sbin/iptables -A INPUT -m comment --comment x -j ACCEPT' )->{text}, qr/^counter accept$/, 'rules without connlimit are untouched' );
+};
+
+subtest 'connlimit › batch: sets are declared before the chains and loaded in one transaction' => sub
+{
+    my ( $f, $calls ) = nft( { IPV6 => 1 } );
+    $f->begin;
+    $f->rule( 1, '/sbin/iptables -N CONNLIMIT' );
+    $f->rule( 1, '/sbin/ip6tables -N CONNLIMIT' );
+    $f->rule( 1, $CL4 );
+    $f->rule( 1, '/sbin/iptables -A INPUT -p tcp --syn --dport 80 -m connlimit --connlimit-above 50 -j CONNLIMIT' );
+    $f->rule( 1, $CL6 );
+    $f->rule( 1, $CL4 );                                  # the very same rule again
+    $f->rule( 1, "/sbin/iptables -A CONNLIMIT -m limit --limit 30/m --limit-burst 5 -j LOG --log-prefix 'Firewall: *ConnLimit* '" );
+    $f->rule( 1, '/sbin/iptables -A CONNLIMIT -p tcp -j REJECT --reject-with tcp-reset' );
+    $f->rule( 1, '/sbin/ip6tables -A CONNLIMIT -p tcp -j REJECT --reject-with tcp-reset' );
+
+    my $t = $f->render;
+    my ( $v4, $v6 ) = split /^add table ip6 csf$/m, $t;
+
+    my @decl = $v4 =~ /^\tset (connlimit_\w+) \{\n\t\ttype ipv4_addr\n\t\tsize 65535\n\t\tflags dynamic\n\t\}$/mg;
+    is( scalar @decl, 2, 'v4: two distinct sets (port 22 and port 80); the repeated rule shares its set' );
+    my @decl6 = $v6 =~ /^\tset (connlimit_\w+) \{\n\t\ttype ipv6_addr\n\t\tsize 65535\n\t\tflags dynamic\n\t\}$/mg;
+    is( scalar @decl6, 1, 'v6: one set, typed ipv6_addr, in the ip6 table' );
+
+    cmp_ok( index( $v4, "set $decl[0] {" ), '<', index( $v4, 'chain INPUT {' ), 'declared before the first chain' );
+    foreach my $n ( @decl ) { like( $v4, qr/add \@\Q$n\E \{ ip saddr ct count over \d+ \}/, "a rule uses $n" ) }
+    unlike( $v4, qr/connlimit_\w+ \{[^}]*ip6/, 'no v6 key leaks into the v4 table' );
+    like( $v4, qr/chain CONNLIMIT \{\n\t\tlimit rate 30\/minute burst 5 packets counter log prefix "Firewall: \*ConnLimit\* "[^\n]*\n\t\tmeta l4proto tcp counter reject with tcp reset/, 'the CONNLIMIT chain still logs (rate limited) and resets' );
+
+    is_deeply( [ $f->commit ], [], 'commit' );
+    is( scalar @{ $calls }, 1, 'one nft call' );
+};
+
+subtest 'connlimit › batch: FASTSTART restore path builds the same sets' => sub
+{
+    my ( $f ) = nft();
+    $f->begin;
+    $f->rule( 1, '/sbin/iptables -N CONNLIMIT' );
+    is_deeply( [ $f->restore_batch( 4, 'filter', [ '-A INPUT -p tcp --syn --dport 22 -m connlimit --connlimit-above 8 -j CONNLIMIT' ] ) ], [], 'restore_batch accepts it' );
+    like( $f->render, qr/set connlimit_\w+ \{\n\t\ttype ipv4_addr\n\t\tsize 65535\n\t\tflags dynamic\n\t\}.*add \@connlimit_\w+ \{ ip saddr ct count over 8 \}/s, 'declared and used' );
+
+    my ( $g ) = nft();
+    $g->begin;
+    my @e = $g->restore_batch( 4, 'filter', [ '-A INPUT -j ACCEPT', '-A INPUT -m connlimit --connlimit-upto 3 -j DROP' ] );
+    like( $e[0], qr/--connlimit-upto is not supported/, 'unsupported form is refused' );
+    is( $e[1], 'Error occurred at line: 2', 'and the failing line is named' );
+};
+
+subtest 'connlimit › live: the counter set is created in the same transaction as the rule' => sub
+{
+    my ( $f, $calls ) = nft( { IPV6 => 1 } );
+    is_deeply( [ $f->rule( 1, $CL4 ) ], [], 'ok' );
+    is( scalar @{ $calls }, 1, 'one nft call' );
+    like( $calls->[0]{stdin}, qr/^add set ip csf (connlimit_[0-9a-f]{8}) \{ type ipv4_addr; size 65535; flags dynamic; \}\nadd rule ip csf INPUT tcp flags .* add \@\1 \{ ip saddr ct count over 8 \} counter jump CONNLIMIT comment "c:[0-9a-f]{10}"\n$/, 'add set (idempotent) then add rule' );
+
+    $f->rule( 1, $CL6 );
+    like( $calls->[1]{stdin}, qr/^add set ip6 csf connlimit_[0-9a-f]{8} \{ type ipv6_addr; size 65535; flags dynamic; \}\nadd rule ip6 csf INPUT /, 'v6: ip6 table and ipv6_addr' );
+
+    $f->rule( 1, '/sbin/iptables -I INPUT -p tcp --dport 22 -m connlimit --connlimit-above 8 -j DROP' );
+    like( $calls->[2]{stdin}, qr/^add set ip csf connlimit_\w+ .*\ninsert rule ip csf INPUT /s, 'insert as well' );
+
+    my ( $g, $c2 ) = nft();
+    $g->rule( 1, '/sbin/iptables -A INPUT -s 1.2.3.4 -j DROP' );
+    unlike( $c2->[0]{stdin}, qr/add set/, 'rules without connlimit create no set' );
+
+    my ( $h, $c3 ) = nft();
+    is_deeply( [ $h->restore_batch( 4, 'filter', [ '-A INPUT -p tcp --dport 22 -m connlimit --connlimit-above 8 -j DROP', '-A INPUT -j ACCEPT' ] ) ], [], 'live restore_batch' );
+    like( $c3->[0]{stdin}, qr/^add set ip csf connlimit_\w+ [^\n]*\nadd rule ip csf INPUT [^\n]*\nadd rule ip csf INPUT [^\n]*\n$/, 'set, rule, rule' );
+};
+
+subtest 'connlimit › counters are connection state: kept out of saved rulesets and of csf -g' => sub
+{
+    my @listing =
+    (
+        'table ip csf {',
+        "\tset chain_DENY {", "\t\ttype ipv4_addr", "\t\tflags interval", "\t\telements = { 1.2.3.4 }", "\t}",
+        "\tset connlimit_aaaaaaaa {", "\t\ttype ipv4_addr", "\t\tsize 65535", "\t\tflags dynamic", "\t\telements = { 5.6.7.8 ct count over 8 }", "\t}",
+        "\tset connlimit_bbbbbbbb {", "\t\ttype ipv4_addr", "\t\tsize 65535", "\t\tflags dynamic",
+        "\t\telements = { 5.6.7.8 ct count over 8,", "\t\t\t     9.9.9.9 ct count over 8 }", "\t}",
+        "\tchain INPUT {", "\t\ttcp dport 22 add \@connlimit_aaaaaaaa { ip saddr ct count over 8 } counter drop", "\t}",
+        '}',
+    );
+
+    my ( $f ) = nft( {}, [ [ @listing ], 0 ] );
+    my @saved = $f->save( 4 );
+    my $txt = join "\n", @saved;
+    like( $txt, qr/elements = \{ 1\.2\.3\.4 \}/, 'real address sets keep their elements' );
+    unlike( $txt, qr/ct count over 8 \}\n|5\.6\.7\.8|9\.9\.9\.9/, 'connlimit elements are gone (single-line and multi-line)' );
+    like( $txt, qr/set connlimit_aaaaaaaa \{\n\t\ttype ipv4_addr\n\t\tsize 65535\n\t\tflags dynamic\n\t\}/, 'the declaration stays' );
+    like( $txt, qr/add \@connlimit_aaaaaaaa \{ ip saddr ct count over 8 \}/, 'and so does the rule that uses it' );
+
+    # csf -g: only address lists are searched, never the counters
+    my ( $g, $calls ) = nft( {},
+        [ [ @listing ], 0 ],              # list table
+        [ [], 0 ],                        # get element chain_DENY: hit
+    );
+    my @hit = $g->set_find( '1.2.3.4' );
+    is_deeply( \@hit, [ 'chain_DENY' ], 'found in the address set' );
+    is( scalar( grep { $_->{argv}[1] eq 'get' } @{ $calls } ), 1, 'no get element was run against a connlimit set' );
 };
 
 # #

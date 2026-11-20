@@ -132,7 +132,17 @@ matrix noipset    LF_IPSET=0
 if grep -q '^	set MESSENGER {$' "$WORK/run/nftm_messenger/rs.nft" && grep -q '@MESSENGER ' "$WORK/run/nftm_messenger/rs.nft"; then ok "messenger: sets declared and referenced in the same transaction"; else bad "messenger sets missing"; fi
 # without LF_IPSET there are no sets at all
 if ! grep -q '^	set ' "$WORK/run/nftm_noipset/rs.nft"; then ok "LF_IPSET=0: no sets, per-address rules (as before)"; else bad "LF_IPSET=0 still declared sets"; fi
-matrix unsupported 'PORTFLOOD=22;tcp;5;300' 'CONNLIMIT=22;5' 'USE_FTPHELPER=21' 'DROP=TARPIT'
+matrix connlimit  'CONNLIMIT=22;5,80;50' CONNLIMIT_LOGGING=1 IPV6=1
+# connlimit: one counter set per rule and family, declared before use, with the log + reset chain
+cl=$WORK/run/nftm_connlimit
+n4=$(awk '/^table ip csf \{/{f=1} /^table ip6 csf \{/{f=0} f && /^\tset connlimit_/' "$cl/rs.nft" | wc -l)
+n6=$(awk '/^table ip6 csf \{/{f=1} f && /^\tset connlimit_/' "$cl/rs.nft" | wc -l)
+u=$(grep -c 'add @connlimit_[0-9a-f]* { ip6\? saddr ct count over' "$cl/rs.nft")
+if [ "$n4" = 2 ] && [ "$n6" = 2 ] && [ "$u" = 4 ]; then ok "CONNLIMIT: 2 ports x 2 families = 4 counter sets, 4 rules using them"; else bad "CONNLIMIT sets: v4=$n4 v6=$n6 uses=$u"; fi
+if grep -q 'ip saddr ct count over 5 }' "$cl/rs.nft" && grep -q 'ip6 saddr ct count over 50 }' "$cl/rs.nft"; then ok "CONNLIMIT: limits and per-family keys carried over (5 / 50, ip saddr / ip6 saddr)"; else bad "CONNLIMIT limits/keys"; fi
+if grep -q 'log prefix "Firewall: \*ConnLimit\* "' "$cl/rs.nft" && grep -q 'counter reject with tcp reset' "$cl/rs.nft"; then ok "CONNLIMIT: CONNLIMIT chain logs and resets"; else bad "CONNLIMIT chain contents"; fi
+if ! sed 's/\x1b\[[0-9;]*m//g' "$cl/stdout.txt" | grep -qi 'CONNLIMIT is not supported'; then ok "CONNLIMIT: no longer switched off with a warning"; else bad "CONNLIMIT still disabled"; fi
+matrix unsupported 'PORTFLOOD=22;tcp;5;300' 'USE_FTPHELPER=21' 'DROP=TARPIT'
 
 echo "lfd.pl nft path (iptablescmd / syscommand / faststart)"
 bash "$HERE/lfd-compare.sh" --nft "$new" "$GOLD" || fail=1
