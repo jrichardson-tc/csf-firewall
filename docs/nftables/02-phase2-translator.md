@@ -1,6 +1,6 @@
 # nftables backend — Phase 2: translator and atomic apply
 
-Status: complete and verified **without a kernel**. This is the first phase that produces a
+Status: complete and verified **without a kernel** (as written at the end of Phase 2; `LF_IPSET` has since landed, see `03-phase3-sets.md`). This is the first phase that produces a
 runnable nftables firewall, so it needs a real AlmaLinux run before anything is trusted. A staged,
 no-risk test plan is at the bottom.
 
@@ -56,7 +56,7 @@ Each is removed from this list in the phase that implements it.
 
 | Option | Why | Phase |
 |---|---|---|
-| `LF_IPSET` | no sets yet; every IP becomes its own rule (correct, slower on large lists) | 3 |
+| ~~`LF_IPSET`~~ | now supported with native sets, see `03-phase3-sets.md` | done in 3 |
 | `PORTFLOOD`, `PORTKNOCKING` | need `-m recent` | 4 |
 | `CONNLIMIT` | needs `-m connlimit` | 4 |
 | `USE_FTPHELPER` | needs the conntrack helper | 4 |

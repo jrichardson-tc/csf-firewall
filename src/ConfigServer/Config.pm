@@ -239,11 +239,13 @@ sub loadconfig
 	# #
 	#	Firewall › Backend › nft › Features not ported yet
 	#
+	#	LF_IPSET is supported: with this backend it means native nft sets (no
+	#	ipset binary needed). LF_IPSET_HASHSIZE / LF_IPSET_MAXELEM do not apply.
+	#
 	#	These need nftables constructs that are not implemented (see
 	#	docs/nftables/). Rather than letting csf fail half way through a start,
 	#	turn them off and say so. Each entry is removed as its phase lands.
 	#
-	#		LF_IPSET		Phase 3 (native nft sets). Until then every IP is its own rule.
 	#		PORTFLOOD		Phase 4 (-m recent)
 	#		PORTKNOCKING	Phase 4 (-m recent)
 	#		CONNLIMIT		Phase 4 (-m connlimit)
@@ -257,7 +259,6 @@ sub loadconfig
 
 		my @off =
 		(
-			[ 'LF_IPSET',      0,  'ipset is not used by the nftables backend yet, every IP is added as an individual rule' ],
 			[ 'PORTFLOOD',     '', 'needs -m recent, planned for a later phase' ],
 			[ 'PORTKNOCKING',  '', 'needs -m recent, planned for a later phase' ],
 			[ 'CONNLIMIT',     '', 'needs -m connlimit, planned for a later phase' ],

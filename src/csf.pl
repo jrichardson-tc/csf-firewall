@@ -7448,7 +7448,7 @@ sub dogrep_listing {
 
 	foreach my $family (4, ($config{IPV6} ? 6 : ())) {
 		my $chain = "";
-		foreach my $line ($fw->save($family)) {
+		foreach my $line ($fw->save($family, terse => 1)) {
 			if ($line =~ /^\s*chain\s+(\S+)\s*\{/) {$chain = $1; next}
 			if ($chain eq "" or $line =~ /^\s*(?:type\s|\}|table\s)/) {next}
 
@@ -7470,9 +7470,55 @@ sub dogrep_listing {
 	}
 
 	print "No matches found for $ipmatch in " . $fw->label . "\n" unless $hits;
+
+	# sets (what ipset was): which of them hold this address
+	if ($config{LF_IPSET} and checkip(\$ipmatch)) {
+		print "\n";
+		my $oldset = "";
+		my @sets = $fw->set_find($ipmatch);
+		foreach my $set (@sets) {
+			my ($option, $country) = ipset_setting($set);
+			if ($oldset ne $set) {print "\n"}
+			print "IPSET: Set:$set Match:$ipmatch";
+			if ($option) {
+				print " Setting:$option";
+				if ($country) {print " Country:$country"}
+			}
+			print "\n";
+			$oldset = $set;
+		}
+		print "IPSET: No matches found for $ipmatch\n" unless @sets;
+	}
 	return;
 }
 # end dogrep_listing
+###############################################################################
+# start ipset_setting
+#
+#	Which csf setting fills a set? Same naming rules as the iptables path of
+#	dogrep: cc_XX, bl_NAME, chain_DENY ... (and the _6 IPv6 variants).
+sub ipset_setting {
+	my $set = shift;
+	my ($option, $country);
+
+	if ($set =~ /^cc_(?:6_)?(\w+)$/) {
+		my $cc = $1;
+		$country = uc $cc;
+		foreach my $o ("CC_DENY","CC_ALLOW","CC_ALLOW_FILTER","CC_ALLOW_PORTS","CC_DENY_PORTS") {
+			if ($config{$o} =~ /$cc/i) {$option = $o}
+		}
+	}
+	elsif ($set =~ /^bl_(?:6_)?(\w+)$/) {
+		$option = "$1 file:/etc/csf/csf.blocklists";
+	}
+	elsif ($set =~ /^chain_(?:6_)?(\w+)$/) {
+		my %map = (DENY => " File:/etc/csf/csf.deny", ALLOW => " File:/etc/csf/csf.allow", GDENY => "GLOBAL_DENY", GALLOW => "GLOBAL_ALLOW", ALLOWDYN => "DYNDNS", GDYN => "GLOBAL_DYNDNS");
+		$option = $map{$1};
+	}
+
+	return ($option, $country);
+}
+# end ipset_setting
 ###############################################################################
 # start backend_guard
 #

@@ -28,7 +28,7 @@
 # #
 #   ConfigServer::Firewall::NFT
 #
-#   nftables backend (PHASE 2: translator + atomic apply).
+#   nftables backend (PHASE 3: translator, atomic apply, native sets).
 #
 #   csf still generates its rules as iptables command strings. This backend
 #   translates that closed grammar (see docs/nftables/00-grammar-inventory.md)
@@ -58,9 +58,22 @@
 #       rule() and friends never die. They return error text, first line
 #       beginning "nft:", and an empty list on success.
 #
+#   Sets (replaces ipset)
+#       Every ipset becomes a named nft set inside the same table, declared as
+#       `type ipv4_addr` / `ipv6_addr` with `flags interval` (what hash:net was).
+#       callers keep sending the ipset-restore dialect ("add -exist cc_us
+#       1.2.3.0/24"); this backend parses that closed grammar.
+#         - batch mode: sets live in the model and are loaded, with their
+#           elements, in the same atomic transaction as the rules.
+#         - live mode: set_add/set_del are single element operations.
+#         - ipset has no nft counterpart for `swap`: set_swap copies the
+#           elements and deletes the source in ONE transaction, so readers
+#           still see either the old list or the new one.
+#       nft rejects overlapping intervals (ipset did not), so elements are
+#       merged to a canonical non-overlapping list before they are loaded.
+#
 #   Not yet supported (translation fails with a clear message, and Config.pm
 #   disables the related csf features for this backend):
-#       -m set (ipset)                          Phase 3
 #       -m recent, -m connlimit, FTP helper     Phase 4
 # #
 
@@ -70,9 +83,10 @@ use strict;
 use warnings;
 use Carp qw( croak );
 use Digest::SHA qw( sha1_hex );
+use Socket qw( inet_pton inet_ntop AF_INET AF_INET6 );
 use parent 'ConfigServer::Firewall::Base';
 
-our $VERSION = '0.2.0';
+our $VERSION = '0.3.0';
 
 sub name        { return 'nft' }
 sub label       { return 'nftables' }
@@ -250,6 +264,7 @@ sub translate
 #                   text        rendered nft rule (A I D), without the comment tag
 #                   key         short hash of text, used in the comment tag
 #                   jump        nft chain this rule jumps to (undef if none)
+#                   sets        names of the sets the rule refers to
 # #
 
 sub _translate_tokens
@@ -305,7 +320,8 @@ sub _translate_tokens
 
     if ( $verb =~ /^[AID]$/ )
     {
-        my ( $text, $jump ) = $self->_spec( $fam, $table, \@spec );
+        my ( $text, $jump, $sets ) = $self->_spec( $fam, $table, \@spec );
+        $res->{sets}    = $sets;
         $res->{text}    = $text;
         $res->{key}     = substr( sha1_hex( $text ), 0, 10 );
         $res->{jump}    = $jump;
@@ -317,7 +333,7 @@ sub _translate_tokens
 # #
 #   Spec › rule specification (everything after the chain name)
 #
-#   @returns    ( $rule_text, $jump_chain_or_undef )
+#   @returns    ( $rule_text, $jump_chain_or_undef, \@sets_referenced )
 # #
 
 sub _spec
@@ -329,6 +345,7 @@ sub _spec
     my @f;                       # fragments, in order: strings, or hashref for a limit match
     my ( $proto, $implied, $neg, $limit );
     my ( $target, $topt );
+    my @sets;                    # sets this rule refers to
 
     my $take = sub
     {
@@ -361,11 +378,21 @@ sub _spec
         elsif ( $o eq '-m' or $o eq '--match' )
         {
             my $m = $take->( $o );
-            if    ( $m eq 'set' )                        { die "-m set (ipset) is not supported by the nftables backend yet\n" }
-            elsif ( $m =~ /^(?:recent|connlimit|helper)$/ ) { die "-m $m is not supported by the nftables backend yet\n" }
-            elsif ( $m !~ /^(?:tcp|udp|multiport|limit|state|conntrack|owner|hl|icmp|icmp6|comment)$/ ) { die "unsupported match module [$m]\n" }
+            if    ( $m =~ /^(?:recent|connlimit|helper)$/ ) { die "-m $m is not supported by the nftables backend yet\n" }
+            elsif ( $m !~ /^(?:tcp|udp|multiport|limit|state|conntrack|owner|hl|icmp|icmp6|comment|set)$/ ) { die "unsupported match module [$m]\n" }
         }
         elsif ( $o eq '--comment' )                      { $take->( $o ) }
+
+        # -- set membership (-m set --match-set NAME src|dst) ------------------
+        elsif ( $o eq '--match-set' )
+        {
+            my $set = $take->( $o );
+            my $dir = $take->( $o );
+            die "unsupported set name [$set]\n" unless $set =~ /^\w+$/;
+            die "unsupported --match-set direction [$dir] (only src or dst)\n" unless $dir =~ /^(?:src|dst)$/;
+            push @f, "$ip " . ( $dir eq 'src' ? 'saddr' : 'daddr' ) . " $op\@$set";
+            push @sets, $set;
+        }
 
         # -- addresses / interfaces -------------------------------------------
         elsif ( $o eq '-s' or $o eq '--source'      or $o eq '--src' ) { push @f, "$ip saddr $op" . $take->( $o ) }
@@ -492,7 +519,7 @@ sub _spec
         $jump = $jmp;
     }
 
-    return ( join( ' ', @parts ), $jump );
+    return ( join( ' ', @parts ), $jump, \@sets );
 }
 
 # #
@@ -635,7 +662,7 @@ sub begin
     my %m;
     foreach my $fam ( 4, 6 )
     {
-        $m{ $fam } = { chains => {}, order => [], touched => 0 };
+        $m{ $fam } = { chains => {}, order => [], touched => 0, sets => {}, setorder => [] };
         foreach my $c ( @FILTER_BASE ) { $self->_ensure_chain( $m{ $fam }, 'filter', $c, $c ) }
     }
 
@@ -729,7 +756,7 @@ sub _model_apply
         $c = $self->_ensure_chain( $m, $table, $chain, $nc );
     }
 
-    my $rule = { text => $t->{text}, key => $t->{key}, jump => $t->{jump} };
+    my $rule = { text => $t->{text}, key => $t->{key}, jump => $t->{jump}, sets => $t->{sets} || [] };
 
     if ( $verb eq 'A' )
     {
@@ -776,6 +803,12 @@ sub render
         my $kw = $FAMILY_KW{ $fam };
         push @out, "add table $kw " . TABLE_NAME, "delete table $kw " . TABLE_NAME, "table $kw " . TABLE_NAME . " {";
 
+        # sets first: a rule can only refer to a set that is declared above it
+        foreach my $sname ( @{ $m->{setorder} } )
+        {
+            push @out, $self->_render_set( $fam, $sname, [ values %{ $m->{sets}{ $sname }{elems} } ] );
+        }
+
         foreach my $name ( @{ $m->{order} } )
         {
             my $c = $m->{chains}{ $name };
@@ -796,6 +829,10 @@ sub render
                 if ( defined $r->{jump} and !exists $m->{chains}{ $r->{jump} } )
                 {
                     die "No chain/target/match by that name: [$r->{jump}] (referenced from $name)\n";
+                }
+                foreach my $sn ( @{ $r->{sets} || [] } )
+                {
+                    die "Set [$sn] does not exist (referenced from chain $name)\n" unless exists $m->{sets}{ $sn };
                 }
                 push @out, "\t\t$r->{text} comment \"c:$r->{key}\"";
             }
@@ -976,7 +1013,7 @@ sub _dispatch
     if ( $t->{verb} eq 'L' )
     {
         my @a = defined $t->{nftchain} ? ( 'list', 'chain', $kw, TABLE_NAME, $t->{nftchain} )
-              : $t->{table} eq 'filter' ? ( 'list', 'table', $kw, TABLE_NAME )
+              : $t->{table} eq 'filter' ? ( '-t', 'list', 'table', $kw, TABLE_NAME )      # -t: no set elements, those can be 100k+ lines
               : return ();      # the whole table is shown with the filter listing
         my ( $out, $st ) = $self->_nft( undef, @a );
         return ( defined $st and $st == 0 ) ? @{ $out } : $self->_format_err( $out );
@@ -1065,9 +1102,10 @@ sub can_save { return $_[0]->available }
 
 sub save
 {
-    my ( $self, $family ) = @_;
+    my ( $self, $family, %opt ) = @_;
 
-    my ( $out, $st ) = $self->_nft( undef, 'list', 'table', $FAMILY_KW{ $family }, TABLE_NAME );
+    # terse => 1 leaves out set elements (for listings); persistence keeps them
+    my ( $out, $st ) = $self->_nft( undef, ( $opt{terse} ? ( '-t' ) : () ), 'list', 'table', $FAMILY_KW{ $family }, TABLE_NAME );
     return ( defined $st and $st == 0 ) ? @{ $out } : ();
 }
 
@@ -1103,12 +1141,460 @@ sub loaded_state
 }
 
 # #
-#   Sets › ipset replacement is Phase 3. These two are safe no-ops so that
-#   code asking "can I save sets?" gets a clean "no".
+#   Sets
+#
+#   Persistence: set elements are part of `nft list table`, so save()/restore()
+#   already carry them. set_available/set_save therefore stay "nothing to do";
+#   csf's separate ipset save file is not used with this backend.
 # #
 
 sub set_available { return 0 }
 sub set_save      { return () }
+
+# #
+#   Sets › element helpers (pure functions, no tool calls)
+#
+#   An element is anything ipset accepted in a hash:net set: an address, a
+#   CIDR network, and (extra) an a-b range. They are held as [ start, end ]
+#   pairs of packed big-endian addresses so that the byte-wise `cmp` is the
+#   numeric order for IPv4 and IPv6 alike.
+# #
+
+sub _set_family { return $_[0] =~ /_6/ ? 6 : 4 }
+
+sub _parse_elem
+{
+    my ( $fam, $text ) = @_;
+
+    return unless defined $text;
+    ( my $e = $text ) =~ s/^\s+|\s+$//g;
+
+    my $af   = $fam == 6 ? AF_INET6 : AF_INET;
+    my $bits = $fam == 6 ? 128 : 32;
+
+    if ( $e =~ m{^([^/\s]+)/(\d{1,3})$} )
+    {
+        my ( $a, $len ) = ( inet_pton( $af, $1 ), $2 );
+        return if !defined $a or $len > $bits;
+        my $mask = pack( 'B*', ( '1' x $len ) . ( '0' x ( $bits - $len ) ) );
+        return [ $a & $mask, $a | ( ~$mask ) ];
+    }
+
+    if ( $e =~ m{^([^-\s]+)-([^-\s]+)$} )
+    {
+        my ( $a, $b ) = ( inet_pton( $af, $1 ), inet_pton( $af, $2 ) );
+        return if !defined $a or !defined $b or $a gt $b;
+        return [ $a, $b ];
+    }
+
+    my $a = inet_pton( $af, $e );
+    return unless defined $a;
+    return [ $a, $a ];
+}
+
+# packed address + 1, undef on overflow
+sub _succ
+{
+    my @o = unpack 'C*', $_[0];
+    for ( my $i = $#o; $i >= 0; $i-- )
+    {
+        if ( $o[ $i ] < 255 ) { $o[ $i ]++; return pack 'C*', @o }
+        $o[ $i ] = 0;
+    }
+    return undef;
+}
+
+# sort and fuse overlapping or touching ranges
+sub _merge_ranges
+{
+    my @in = sort { $a->[0] cmp $b->[0] or $a->[1] cmp $b->[1] } @_;
+    my @out;
+
+    foreach my $r ( @in )
+    {
+        if ( @out )
+        {
+            my $cur = $out[-1];
+            my $next = $r->[0] le $cur->[1] ? 1 : do { my $n = _succ( $cur->[1] ); defined $n and $r->[0] eq $n };
+            if ( $next )
+            {
+                $cur->[1] = $r->[1] if $r->[1] gt $cur->[1];
+                next;
+            }
+        }
+        push @out, [ @{ $r } ];
+    }
+
+    return @out;
+}
+
+# [ start, end ] -> "1.2.3.0/24" | "1.2.3.4" | "1.2.3.4-1.2.3.9"
+sub _fmt_range
+{
+    my ( $fam, $r ) = @_;
+    my $af = $fam == 6 ? AF_INET6 : AF_INET;
+    my ( $s, $e ) = @{ $r };
+
+    return inet_ntop( $af, $s ) if $s eq $e;
+
+    my ( $sb, $eb ) = ( unpack( 'B*', $s ), unpack( 'B*', $e ) );
+    my $p = 0;
+    $p++ while substr( $sb, $p, 1 ) eq substr( $eb, $p, 1 );
+
+    if ( substr( $sb, $p ) =~ /^0+$/ and substr( $eb, $p ) =~ /^1+$/ )
+    {
+        return inet_ntop( $af, $s ) . "/$p";
+    }
+
+    return inet_ntop( $af, $s ) . '-' . inet_ntop( $af, $e );
+}
+
+sub _elem_key { return unpack( 'H*', $_[0][0] ) . '-' . unpack( 'H*', $_[0][1] ) }
+
+# element list text of `nft list set` output -> ranges
+sub _parse_set_listing
+{
+    my ( $fam, @lines ) = @_;
+
+    my $t = join( ' ', @lines );
+    my @r;
+    if ( $t =~ /elements\s*=\s*\{(.*?)\}/s )
+    {
+        foreach my $x ( split /,/, $1 )
+        {
+            my $r = _parse_elem( $fam, $x );
+            push @r, $r if $r;
+        }
+    }
+    return @r;
+}
+
+# the closed grammar csf feeds ipset:  add [-exist] SET ELEM | create [-exist] SET ...
+# @returns ( \@ops, @errors )   ops are [ verb, set, elem ]
+sub _parse_set_lines
+{
+    my ( @lines ) = @_;
+    my ( @ops, @err );
+
+    foreach my $l ( @lines )
+    {
+        next unless defined $l;
+        $l =~ s/^\s+|\s+$//g;
+        next if $l eq '';
+
+        my @w = split ' ', $l;
+        my $verb = shift @w;
+        shift @w if @w and $w[0] eq '-exist';
+
+        if ( $verb eq 'add' and @w == 2 )          { push @ops, [ 'add', $w[0], $w[1] ] }
+        elsif ( $verb eq 'create' and @w >= 1 )    { push @ops, [ 'create', $w[0], undef ] }
+        else                                       { push @err, "nft: unsupported set command [$l]" }
+    }
+
+    return ( \@ops, @err );
+}
+
+# #
+#   Sets › render one set for a script
+# #
+
+sub _set_type { return $_[0] == 6 ? 'ipv6_addr' : 'ipv4_addr' }
+
+sub _render_set
+{
+    my ( $self, $fam, $name, $elems ) = @_;
+
+    my @el = map { _fmt_range( $fam, $_ ) } _merge_ranges( @{ $elems } );
+
+    my @out = ( "\tset $name {", "\t\ttype " . _set_type( $fam ), "\t\tflags interval" );
+    if ( @el )
+    {
+        my @rows;
+        push @rows, join( ', ', splice( @el, 0, 8 ) ) while @el;
+        push @out, "\t\telements = { " . join( ",\n\t\t\t", @rows ) . " }";
+    }
+    push @out, "\t}";
+
+    return @out;
+}
+
+# #
+#   Sets › batch mode (the model)
+# #
+
+sub _bset
+{
+    my ( $self, $name ) = @_;
+
+    my $fam = _set_family( $name );
+    my $m   = $self->{batch}{ $fam };
+    $m->{touched} = 1 if $fam == 6;
+
+    return ( $fam, $m, $m->{sets}{ $name } );
+}
+
+sub _batch_create
+{
+    my ( $self, $name ) = @_;
+
+    my ( $fam, $m, $set ) = $self->_bset( $name );
+    unless ( $set )
+    {
+        $m->{sets}{ $name } = { elems => {} };
+        push @{ $m->{setorder} }, $name;
+    }
+    return;
+}
+
+sub _batch_add
+{
+    my ( $self, $name, $text ) = @_;
+
+    my ( $fam, $m, $set ) = $self->_bset( $name );
+    return "nft: The set with the given name does not exist: $name" unless $set;
+
+    my $r = _parse_elem( $fam, $text );
+    return "nft: Syntax error: cannot parse element [$text] for set $name" unless $r;
+
+    $set->{elems}{ _elem_key( $r ) } = $r;
+    return '';
+}
+
+# #
+#   Sets › live mode
+# #
+
+sub _set_stmt_create
+{
+    my ( $self, $name ) = @_;
+    my $fam = _set_family( $name );
+    return "add set $FAMILY_KW{ $fam } " . TABLE_NAME . " $name { type " . _set_type( $fam ) . "; flags interval; }";
+}
+
+# read a live set's elements -> ( \@ranges, $error )
+sub _set_read
+{
+    my ( $self, $name ) = @_;
+
+    my $fam = _set_family( $name );
+    my ( $out, $st ) = $self->_nft( undef, 'list', 'set', $FAMILY_KW{ $fam }, TABLE_NAME, $name );
+    return ( undef, join( "\n", $self->_format_err( $out ) ) ) unless defined $st and $st == 0;
+
+    return ( [ _parse_set_listing( $fam, @{ $out } ) ], '' );
+}
+
+# add ranges to a live set. nft refuses an element that overlaps one already
+# there (ipset allowed it), so on that error the set is rebuilt from the union.
+sub _set_add_ranges
+{
+    my ( $self, $name, @ranges ) = @_;
+    return '' unless @ranges;
+
+    my $fam  = _set_family( $name );
+    my $kw   = $FAMILY_KW{ $fam };
+    my @el   = map { _fmt_range( $fam, $_ ) } _merge_ranges( @ranges );
+
+    my @err = $self->_apply_text( "add element $kw " . TABLE_NAME . " $name { " . join( ', ', @el ) . " }\n" );
+    return '' unless @err;
+    return join( "\n", @err ) unless join( "\n", @err ) =~ /File exists/i;
+
+    my ( $cur, $e ) = $self->_set_read( $name );
+    return $e if $e;
+
+    @el = map { _fmt_range( $fam, $_ ) } _merge_ranges( @{ $cur }, @ranges );
+    @err = $self->_apply_text( "flush set $kw " . TABLE_NAME . " $name\nadd element $kw " . TABLE_NAME . " $name { " . join( ', ', @el ) . " }\n" );
+
+    return join( "\n", @err );
+}
+
+# #
+#   Sets › interface
+# #
+
+sub set_create
+{
+    my ( $self, $name ) = @_;
+
+    if ( $self->{batch} ) { $self->_batch_create( $name ); return '' }
+
+    return join( "\n", $self->_apply_text( $self->_set_stmt_create( $name ) . "\n" ) );
+}
+
+sub set_load
+{
+    my ( $self, $lines, %opt ) = @_;
+
+    my @lines = @{ $lines };
+    unshift @lines, "create -exist $opt{create_set}" if defined $opt{create_set};
+
+    my ( $ops, @perr ) = _parse_set_lines( @lines );
+    my @errs = @perr;
+
+    # batch mode: straight into the model
+    if ( $self->{batch} )
+    {
+        foreach my $op ( @{ $ops } )
+        {
+            my ( $verb, $name, $elem ) = @{ $op };
+            if ( $verb eq 'create' ) { $self->_batch_create( $name ); next }
+            my $e = $self->_batch_add( $name, $elem );
+            push @errs, $e if $e;
+        }
+        return join( "\n", @errs[ 0 .. ( $#errs > 4 ? 4 : $#errs ) ] );
+    }
+
+    # live mode: creates, then one add per set, all in one transaction
+    my ( @create, %add, @order );
+    foreach my $op ( @{ $ops } )
+    {
+        my ( $verb, $name, $elem ) = @{ $op };
+        if ( $verb eq 'create' ) { push @create, $name; next }
+
+        my $r = _parse_elem( _set_family( $name ), $elem );
+        if ( !$r ) { push @errs, "nft: Syntax error: cannot parse element [$elem] for set $name"; next }
+        push @order, $name unless exists $add{ $name };
+        push @{ $add{ $name } }, $r;
+    }
+
+    my @stmts = map { $self->_set_stmt_create( $_ ) } @create;
+    foreach my $name ( @order )
+    {
+        my $fam = _set_family( $name );
+        push @stmts, "add element $FAMILY_KW{ $fam } " . TABLE_NAME . " $name { " . join( ', ', map { _fmt_range( $fam, $_ ) } _merge_ranges( @{ $add{ $name } } ) ) . " }";
+    }
+
+    if ( @stmts )
+    {
+        my @err = $self->_apply_text( join( "\n", @stmts ) . "\n" );
+        if ( @err and join( "\n", @err ) =~ /File exists/i )
+        {
+            # an overlap with elements already in a set: redo it set by set with the union
+            my @e2;
+            foreach my $name ( @create ) { push @e2, $self->_apply_text( $self->_set_stmt_create( $name ) . "\n" ) }
+            foreach my $name ( @order )  { my $e = $self->_set_add_ranges( $name, @{ $add{ $name } } ); push @e2, $e if $e }
+            @err = @e2;
+        }
+        push @errs, @err;
+    }
+
+    return join( "\n", @errs[ 0 .. ( $#errs > 4 ? 4 : $#errs ) ] );
+}
+
+sub set_add
+{
+    my ( $self, $name, $elem ) = @_;
+
+    if ( $self->{batch} ) { return $self->_batch_add( $name, $elem ) }
+
+    my $r = _parse_elem( _set_family( $name ), $elem );
+    return "nft: Syntax error: cannot parse element [$elem] for set $name" unless $r;
+
+    return $self->_set_add_ranges( $name, $r );
+}
+
+sub set_del
+{
+    my ( $self, $name, $elem ) = @_;
+
+    my $fam = _set_family( $name );
+    my $r   = _parse_elem( $fam, $elem );
+    return "nft: Syntax error: cannot parse element [$elem] for set $name" unless $r;
+
+    if ( $self->{batch} )
+    {
+        my ( undef, undef, $set ) = $self->_bset( $name );
+        return "nft: The set with the given name does not exist: $name" unless $set;
+        return "nft: Element cannot be deleted from the set: it's not added ($elem)" unless delete $set->{elems}{ _elem_key( $r ) };
+        return '';
+    }
+
+    return join( "\n", $self->_apply_text( "delete element $FAMILY_KW{ $fam } " . TABLE_NAME . " $name { " . _fmt_range( $fam, $r ) . " }\n" ) );
+}
+
+sub set_flush
+{
+    my ( $self, $name ) = @_;
+
+    if ( $self->{batch} )
+    {
+        my ( undef, undef, $set ) = $self->_bset( $name );
+        return "nft: The set with the given name does not exist: $name" unless $set;
+        $set->{elems} = {};
+        return '';
+    }
+
+    return join( "\n", $self->_apply_text( "flush set $FAMILY_KW{ _set_family( $name ) } " . TABLE_NAME . " $name\n" ) );
+}
+
+# #
+#   Sets › swap
+#
+#   ipset swapped two sets. nftables cannot, so $to takes over the contents of
+#   $from and $from is deleted, in a single transaction: a packet is checked
+#   against either the whole old list or the whole new one, never a mixture.
+#
+#   @returns    ( $swap_error, $flush_error, $destroy_error ) like ipset's three steps
+# #
+
+sub set_swap
+{
+    my ( $self, $from, $to ) = @_;
+
+    my $fam = _set_family( $to );
+
+    if ( $self->{batch} )
+    {
+        my ( undef, $m, $f ) = $self->_bset( $from );
+        my ( undef, undef, $t ) = $self->_bset( $to );
+        return ( "nft: The set with the given name does not exist: " . ( $f ? $to : $from ), '', '' ) unless $f and $t;
+
+        $t->{elems} = $f->{elems};
+        delete $m->{sets}{ $from };
+        @{ $m->{setorder} } = grep { $_ ne $from } @{ $m->{setorder} };
+        return ( '', '', '' );
+    }
+
+    my $kw = $FAMILY_KW{ $fam };
+    my ( $cur, $e ) = $self->_set_read( $from );
+    return ( $e, '', '' ) if $e;
+
+    my @stmts = ( "flush set $kw " . TABLE_NAME . " $to" );
+    push @stmts, "add element $kw " . TABLE_NAME . " $to { " . join( ', ', map { _fmt_range( $fam, $_ ) } _merge_ranges( @{ $cur } ) ) . " }" if @{ $cur };
+    push @stmts, "delete set $kw " . TABLE_NAME . " $from";
+
+    return ( join( "\n", $self->_apply_text( join( "\n", @stmts ) . "\n" ) ), '', '' );
+}
+
+# #
+#   Sets › find
+#
+#   Which sets contain this address? (csf -g)
+#
+#   @returns    list of set names
+# #
+
+sub set_find
+{
+    my ( $self, $ip ) = @_;
+
+    my $fam = $ip =~ /:/ ? 6 : 4;
+    my $kw  = $FAMILY_KW{ $fam };
+
+    my ( $out, $st ) = $self->_nft( undef, '-t', 'list', 'table', $kw, TABLE_NAME );
+    return () unless defined $st and $st == 0;
+
+    my @hits;
+    foreach my $l ( @{ $out } )
+    {
+        next unless $l =~ /^\s*set\s+(\w+)\s*\{/;
+        my $name = $1;
+
+        my ( undef, $s ) = $self->_nft( undef, 'get', 'element', $kw, TABLE_NAME, $name, "{ $ip }" );
+        push @hits, $name if defined $s and $s == 0;
+    }
+
+    return sort @hits;
+}
 
 # #
 #   Everything not implemented yet fails loudly

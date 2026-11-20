@@ -268,6 +268,9 @@ sub abort       { return }
 sub in_batch    { return 0 }
 sub teardown    { return () }
 
+# which sets contain this address (csf -g); only the nft backend lists sets this way
+sub set_find    { return () }
+
 my @INTERFACE = qw(
     set_create set_load set_add set_del set_swap set_flush set_save set_available
     restore_batch can_save save restore loaded_cmd loaded_state rule
