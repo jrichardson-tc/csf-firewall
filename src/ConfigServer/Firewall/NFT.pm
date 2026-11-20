@@ -96,6 +96,11 @@ use constant TABLE_NAME => 'csf';
 
 my %FAMILY_KW = ( 4 => 'ip', 6 => 'ip6' );
 
+# What the kernel says when an added interval overlaps an element already in the set.
+# Measured on AlmaLinux 10.3 (kernel 6.12, nft 1.1.5): "interval overlaps with an existing one".
+# "File exists" is what older kernels/nft versions are expected to say, so both are accepted.
+my $OVERLAP_RE = qr/File exists|interval overlaps|conflicting intervals/i;
+
 # #
 #   Base chains
 #
@@ -1396,7 +1401,7 @@ sub _set_add_ranges
 
     my @err = $self->_apply_text( "add element $kw " . TABLE_NAME . " $name { " . join( ', ', @el ) . " }\n" );
     return '' unless @err;
-    return join( "\n", @err ) unless join( "\n", @err ) =~ /File exists/i;
+    return join( "\n", @err ) unless join( "\n", @err ) =~ $OVERLAP_RE;
 
     my ( $cur, $e ) = $self->_set_read( $name );
     return $e if $e;
@@ -1466,7 +1471,7 @@ sub set_load
     if ( @stmts )
     {
         my @err = $self->_apply_text( join( "\n", @stmts ) . "\n" );
-        if ( @err and join( "\n", @err ) =~ /File exists/i )
+        if ( @err and join( "\n", @err ) =~ $OVERLAP_RE )
         {
             # an overlap with elements already in a set: redo it set by set with the union
             my @e2;

@@ -34,7 +34,7 @@ use Fcntl qw(:DEFAULT :flock);
 use ConfigServer::Config;
 use ConfigServer::CheckIP qw(checkip);
 use ConfigServer::Slurp qw(slurp);
-use ConfigServer::GetIPs qw(getips);
+use ConfigServer::GetIPs;
 use ConfigServer::RBLLookup qw(rbllookup);
 use ConfigServer::Sanitize qw(html_safe html_escape);
 use ConfigServer::GetEthDev;

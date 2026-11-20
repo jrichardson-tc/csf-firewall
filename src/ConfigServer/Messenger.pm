@@ -42,7 +42,7 @@ use ConfigServer::CheckIP qw(checkip);
 use ConfigServer::Logger qw(logfile);
 use ConfigServer::URLGet;
 use ConfigServer::Slurp qw(slurp);
-use ConfigServer::GetIPs qw(getips);
+use ConfigServer::GetIPs;
 use ConfigServer::GetEthDev;
 
 use Exporter qw(import);
@@ -629,7 +629,7 @@ sub messenger
 								my $resp  = JSON::Tiny::decode_json($text);
 								if ($resp->{success}) {
 									my $ip = $resp->{hostname};
-									unless ($ip =~ /^($ipv4reg|$ipv6reg)$/) {$ip = (getips($ip))[0]}
+									unless ($ip =~ /^($ipv4reg|$ipv6reg)$/) {$ip = (ConfigServer::GetIPs::resolve($ip))[0]}
 									if ($ips{$ip} or $ip eq $hostaddress or $ipscidr6->find($ip)) {
 										sysopen (my $UNBLOCK, "$homedir/unblock.txt", O_WRONLY | O_APPEND | O_CREAT) or $error .= "Unable to write to [$homedir/unblock.txt] (make sure that MESSENGER_USER has a home directory)";
 										flock($UNBLOCK, LOCK_EX);

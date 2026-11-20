@@ -48,9 +48,12 @@ against the whole old list or the whole new one, never a mixture.
 nftables rejects overlapping intervals; ipset accepted them (`1.2.3.4` inside `1.2.3.0/24`). So:
 
 - every load merges elements to a canonical, sorted, non-overlapping, non-touching list (IPv4 and IPv6);
-- a live `set_add` that the kernel refuses with "File exists" rebuilds that set from the union, in one
+- a live `set_add` that the kernel refuses as an overlap rebuilds that set from the union, in one
   transaction (flush + add), so the new address is **always** blocked/allowed. Any other error is
-  passed through untouched.
+  passed through untouched. The kernel's text was measured on AlmaLinux 10.3 (kernel 6.12, nft 1.1.5):
+  `Error: interval overlaps with an existing one`. The match also accepts `File exists` and
+  `conflicting intervals` for other kernel/nft versions. (The first version of this code keyed on
+  "File exists" only, which was a guess and wrong; found by the kernel test below.)
 
 Consequence to know about: membership is preserved exactly, but after a merge a single entry such as
 `1.2.3.4` may no longer exist on its own. `csf -dr 1.2.3.4` then reports "not added" (same text ipset gives
@@ -98,21 +101,33 @@ All without root or a kernel.
 - Scale: 300,000 CIDRs (random, overlapping) parse, merge and render in ~4 s into a 4 MB script that the real
   `nft` parser accepts.
 
-## NOT verified (needs AlmaLinux)
+## Verified on a real kernel (AlmaLinux 10.3, kernel 6.12, nft 1.1.5)
 
-`nft -c` run unprivileged stops at "cache initialization failed" **before** it evaluates anything, so
-it does not catch an undefined set, a type mismatch, or an overlap. Those checks are our own (render-time
-validation and the merge), and the kernel must confirm:
+Run as root with `tests/kernel/nft-sets-scratch.pl`: the real backend code drives the real `nft` through
+an injected runner that renames the table to `csftest_x`, strips every hook, refuses foreign tables and
+`ruleset`, and deletes the table on exit. 47 checks, all pass:
 
-1. The kernel loads a script with sets declared before chains, containing large interval `elements`
-   including ranges and IPv6.
-2. `flush set` + `add element` in one transaction on an interval set, and `delete set` right after
-   (the swap).
-3. `add element` of an overlapping prefix really returns the text "File exists" (the rebuild path keys on it).
-4. `nft get element` on an interval set finds an address inside a range (`csf -g`).
-5. Behaviour: addresses in `chain_DENY` are dropped, in `chain_ALLOW` accepted, country lists respect
-   `CC_DENY`/`CC_ALLOW`, and a blocklist refresh never lets a listed address through.
-6. Memory/time of a large country list on the real kernel.
+- live create/add/del/flush for v4 and v6, incl. membership by `nft get element` inside a CIDR and a range;
+- the overlap rebuild (both "new prefix inside an old one" and "new prefix swallows an old one");
+- `set_load` with `create_set`, in one transaction;
+- swap: target takes the new contents, the temporary set is gone, old elements no longer match;
+- `set_find` (v4, v6, miss, second set);
+- batch commit with sets declared before chains and rules using `@set`, replaced twice in a row;
+- `save()` then delete table then `restore()`: sets, merged elements and rules all come back;
+- scale: 100,000 /24 plus 20,000 hosts accepted in one transaction (about 2 s to parse and merge, 3 s to
+  render and load).
+
+Root `nft -c` (unlike the unprivileged one) does catch an undefined set, overlapping intervals and a
+v4/v6 mismatch (checked with three deliberately bad scripts, which it rejected, and one good script, which it accepted), so it is a usable oracle on a root-capable box.
+`csf -r` with the box's real `csf.conf` produced a 576-line script the kernel accepted (`nft -c`).
+
+## NOT verified
+
+1. Behaviour: addresses in `chain_DENY` are dropped, in `chain_ALLOW` accepted, country lists respect
+   `CC_DENY`/`CC_ALLOW`, and a blocklist refresh never lets a listed address through (nothing has been
+   applied with hooks yet).
+2. Memory/time of a real country list on the real kernel (the synthetic 120k-element test passed).
+3. lfd driving all of this end to end.
 
 ## Staged test plan (adds to the Phase 2 plan)
 
