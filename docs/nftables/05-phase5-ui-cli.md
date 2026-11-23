@@ -1,6 +1,6 @@
 # nftables backend — Phase 5: UI and CLI
 
-Status: **complete, except one box run** (`csftest.pl` has been checked for syntax only, see "Not verified").
+Status: **complete.** Verified on the AlmaLinux 10.3 + cPanel test box (kernel 6.12, nft 1.1.5) except the browser rendering of the web UI.
 
 The firewall logic did not change in this phase. What changed is everything a person reads or clicks: command
 output, labels, the module test, the server check, and a warning for hook scripts that still call iptables.
@@ -85,12 +85,31 @@ write the `accept`s csf would otherwise drop in `csf.allow` instead where you ca
   path and the severity classes show up as designed.
 - `csf.pl`, `DisplayUI.pm`, `ServerCheck.pm`, `csftest.pl` compile.
 
+## Verified on the Alma box (2026-11-23)
+
+All with the private copy of the branch in `/root/csftest` (live `/etc/csf` and the stock CSF were not touched);
+the live ruleset (`nft -s list ruleset`) and the table list were identical before and after every step.
+
+- `csftest.pl` with `FIREWALL_BACKEND = "nft"`: all 14 probes OK on the real kernel, "csf should function on
+  this server". Run twice; no `csftest_*` table left behind.
+- Server Check, `csf running check`: with no `csf` table it reports `The nftables table "csf" is not loaded`; with
+  a stub `ip csf` table holding an `INPUT` chain the line is gone; table deleted afterwards.
+- `csf -l` against the stub table prints the `nftables table ip csf` heading followed by the real
+  `nft list table` output.
+- `csf -r` (dry run) with `iptables -V` in `csfpre.sh` and `ipset list` in `csfpost.sh`: both warnings appear in
+  the real output with the right line numbers; the comment line is ignored. (The hook's own output is also
+  reported by csf as a command error, as it is for any hook that prints something, on either backend.)
+- `tests/kernel/nft-usertable-coexist.pl`: 18/18. Checks the claims in "Hooks: porting csfpre / csfpost": a user
+  `accept` does not override csf's `drop` at a lower or higher priority number, the lower number sees the packets
+  first and the higher one never sees them, a user `drop` at a lower number beats csf's `accept`, the recipe can run
+  twice without duplicating rules (and a second load without the delete line does duplicate, as a control),
+  rebuilding csf's table leaves the user's table alone.
+- `csf.pl`, `DisplayUI.pm`, `ServerCheck.pm`, `csftest.pl` compile with cPanel's perl.
+
 ## Not verified
 
-- `csftest.pl` on a real kernel. It is the same kind of scratch-table test as the earlier ones but has not been
-  run on the Alma box yet.
-- The web UI in a browser: only compiled, and the changed strings are plain interpolations. The status page
-  output was checked through `csf -l`.
-- Server Check's nft branch against a running `csf` table (the fake sandbox has no kernel).
-- A `csfpost.sh` that loads its own nft table next to csf's, including the priority claims above, was not
-  run on a kernel.
+- The web UI in a browser (only compiled; the changed strings are plain interpolations and the status page output
+  was checked through `csf -l`).
+- Server Check against a *real* csf ruleset: only the stub table was used, because loading csf's own table needs
+  the install step (Phase 6).
+- IPv6 variants of `csf -l6` and the hook warning against a live `ip6 csf` table.
