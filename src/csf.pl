@@ -6229,6 +6229,10 @@ sub dotrace {
 			&syscommand(__LINE__,"$config{IP6TABLES} $config{IPTABLESWAIT} $verbose -t raw -I PREROUTING -p tcp --syn --source $ip -j TRACE");
 		}
 		print "csf: Added trace for $ip\n";
+		if ( $config{FIREWALL_BACKEND} eq 'nft' )
+		{
+			print "csf: nftables does not write traces to the kernel log. Watch them with:  nft monitor trace\n";
+		}
 	}
 	elsif ($cmd eq "remove") {
 		if ($checkip == 4) {

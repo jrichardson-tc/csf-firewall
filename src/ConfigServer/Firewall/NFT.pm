@@ -80,9 +80,24 @@
 #       matches, so the same rule always maps to the same set. Only
 #       --connlimit-above on the source address is supported (all csf emits).
 #
-#   Not yet supported (translation fails with a clear message, and Config.pm
-#   disables the related csf features for this backend):
-#       -m recent, FTP helper                   Phase 4
+#   Recent lists (-m recent), used by PORTKNOCKING and PORTFLOOD
+#       --set / --rcheck / --update / --remove on a list become a dynamic set with
+#       `flags dynamic,timeout` named recent_<list>; the timeout is the --seconds
+#       the list is checked with (all checks of one list must agree). The list
+#       entry IS the "seen within --seconds" test, so these are exact.
+#       --update with --hitcount (PORTFLOOD) cannot be a list: it becomes a
+#       per-source token bucket (`limit rate over C/S burst C-1`), which admits
+#       C-1 hits and refills at C per S seconds. Close to, but not the same as,
+#       xt_recent's sliding window (see docs/nftables/04-phase4-native-features.md).
+#
+#   FTP helper (-j CT --helper ftp, -m helper --helper ftp)
+#       a `ct helper` object csf_ftp, `ct helper set` in chains CT_PREROUTING /
+#       CT_OUTPUT, and `ct helper "ftp"` as the match. Those chains run at priority
+#       -199, NOT at the raw priority the iptables rule lives at: nft's
+#       `ct helper set` needs the conntrack entry, which only exists after the
+#       conntrack hook (-200); in the raw chains it silently does nothing.
+#
+#   Not supported: -m recent --rdest/--mask/--rttl/--reap, other connlimit forms.
 # #
 
 package ConfigServer::Firewall::NFT;
@@ -136,6 +151,15 @@ my %BASE =
     {
         PREROUTING  => [ 'filter',  'prerouting',   -300 ],
         OUTPUT      => [ 'filter',  'output',       -300 ],
+    },
+    # `-t raw ... -j CT --helper X` lives here instead of in the raw chains. iptables' CT target creates its
+    # own conntrack template, so it works at raw priority; nft's `ct helper set` needs the conntrack entry to
+    # exist, which is only true after the conntrack hook (-200). Checked on a real kernel (AlmaLinux 10.3):
+    # nothing is admitted at -300 or -200, the FTP data connection is admitted from -199 on.
+    ct =>
+    {
+        PREROUTING  => [ 'filter',  'prerouting',   -199 ],
+        OUTPUT      => [ 'filter',  'output',       -199 ],
     },
     mangle =>
     {
@@ -279,7 +303,8 @@ sub translate
 #                   key         short hash of text, used in the comment tag
 #                   jump        nft chain this rule jumps to (undef if none)
 #                   sets        names of the sets the rule refers to
-#                   dynsets     names of the connlimit sets the rule needs (a subset of sets)
+#                   dyn         the dynamic sets / objects the rule needs: list of
+#                               { name kind (connlimit|recent|rhits|helper) seconds list type proto }
 # #
 
 sub _translate_tokens
@@ -337,10 +362,17 @@ sub _translate_tokens
     {
         my ( $text, $jump, $sets, $dyn ) = $self->_spec( $fam, $table, \@spec );
         $res->{sets}    = $sets;
-        $res->{dynsets} = $dyn;
+        $res->{dyn}     = $dyn;
         $res->{text}    = $text;
         $res->{key}     = substr( sha1_hex( $text ), 0, 10 );
         $res->{jump}    = $jump;
+
+        # a helper assignment must run after conntrack: move it from the raw chain to the ct chain
+        if ( $table eq 'raw' and defined $chain and exists $BASE{ct}{ $chain } and grep { $_->{kind} eq 'helper' } @{ $dyn } )
+        {
+            $res->{table}    = 'ct';
+            $res->{nftchain} = $self->_nftname( 'ct', $chain );
+        }
     }
 
     return $res;
@@ -349,7 +381,7 @@ sub _translate_tokens
 # #
 #   Spec › rule specification (everything after the chain name)
 #
-#   @returns    ( $rule_text, $jump_chain_or_undef, \@sets_referenced, \@connlimit_sets_to_create )
+#   @returns    ( $rule_text, $jump_chain_or_undef, \@sets_referenced, \@dynamic_specs )
 # #
 
 sub _spec
@@ -362,7 +394,8 @@ sub _spec
     my ( $proto, $implied, $neg, $limit );
     my ( $target, $topt );
     my @sets;                    # sets this rule refers to
-    my @dyn;                     # dynamic (connlimit) sets this rule needs created
+    my @dyn;                     # dynamic sets / objects this rule needs created
+    my $rec;                     # the -m recent match being collected
 
     my $take = sub
     {
@@ -395,8 +428,13 @@ sub _spec
         elsif ( $o eq '-m' or $o eq '--match' )
         {
             my $m = $take->( $o );
-            if    ( $m =~ /^(?:recent|helper)$/ ) { die "-m $m is not supported by the nftables backend yet\n" }
-            elsif ( $m !~ /^(?:tcp|udp|multiport|limit|state|conntrack|owner|hl|icmp|icmp6|comment|set|connlimit)$/ ) { die "unsupported match module [$m]\n" }
+            if ( $m eq 'recent' )
+            {
+                die "only one -m recent per rule is supported\n" if $rec;
+                $rec = {};
+                push @f, { recent => $rec };        # filled in by the options that follow, resolved at assembly
+            }
+            elsif ( $m !~ /^(?:tcp|udp|multiport|limit|state|conntrack|owner|hl|icmp|icmp6|comment|set|connlimit|helper)$/ ) { die "unsupported match module [$m]\n" }
         }
         elsif ( $o eq '--comment' )                      { $take->( $o ) }
 
@@ -409,6 +447,40 @@ sub _spec
             die "unsupported --match-set direction [$dir] (only src or dst)\n" unless $dir =~ /^(?:src|dst)$/;
             push @f, "$ip " . ( $dir eq 'src' ? 'saddr' : 'daddr' ) . " $op\@$set";
             push @sets, $set;
+        }
+
+        # -- recent lists (-m recent) ------------------------------------------
+        elsif ( $o =~ /^--(?:set|rcheck|update|remove)$/ )
+        {
+            die "$o needs -m recent\n" unless $rec;
+            die "-m recent takes only one of --set, --rcheck, --update, --remove\n" if $rec->{action};
+            $rec->{action} = substr( $o, 2 );
+            $rec->{neg}    = $n;
+        }
+        elsif ( $o eq '--name' )     { die "--name needs -m recent\n" unless $rec; $rec->{name} = $take->( $o ) }
+        elsif ( $o eq '--seconds' )
+        {
+            die "--seconds needs -m recent\n" unless $rec;
+            my $v = $take->( $o );
+            die "invalid --seconds [$v]\n" unless $v =~ /^\d+$/ and $v > 0;
+            $rec->{seconds} = $v;
+        }
+        elsif ( $o eq '--hitcount' )
+        {
+            die "--hitcount needs -m recent\n" unless $rec;
+            my $v = $take->( $o );
+            die "invalid --hitcount [$v]\n" unless $v =~ /^\d+$/ and $v > 0;
+            $rec->{hitcount} = $v;
+        }
+        elsif ( $o eq '--rsource' )  { }                 # the default
+        elsif ( $o =~ /^--(?:rdest|mask|rttl|reap)$/ ) { die "$o is not supported by the nftables backend (-m recent only on the source address)\n" }
+
+        # -- conntrack helper match (-m helper --helper ftp) --------------------
+        elsif ( $o eq '--helper' )
+        {
+            my $h = $take->( $o );
+            die "invalid helper name [$h]\n" unless $h =~ /^[\w-]+$/;
+            push @f, "ct helper $op\"$h\"";
         }
 
         # -- connection limit (-m connlimit --connlimit-above N) ---------------
@@ -521,6 +593,7 @@ sub _spec
                 elsif ( $to eq '--to-ports' )        { $topt->{ports}   = $take->( $to ) }
                 elsif ( $to eq '--to-destination' )  { $topt->{dest}    = $take->( $to ) }
                 elsif ( $to eq '--to-source' )       { $topt->{src}     = $take->( $to ) }
+                elsif ( $to eq '--helper' and $target eq 'CT' ) { $topt->{helper} = $take->( $to ) }
                 else                                 { die "unsupported option [$to] for target [$target]\n" }
             }
         }
@@ -541,7 +614,44 @@ sub _spec
             my $name = 'connlimit_' . substr( sha1_hex( join( '|', $fam, @parts, $x->{connlimit} ) ), 0, 8 );
             push @parts, "add \@$name { $ip saddr ct count over $x->{connlimit} }";
             push @sets, $name;
-            push @dyn, $name unless grep { $_ eq $name } @dyn;
+            push @dyn, { name => $name, kind => 'connlimit' } unless grep { $_->{name} eq $name } @dyn;
+        }
+        elsif ( ref $x eq 'HASH' and exists $x->{recent} )
+        {
+            my $r    = $x->{recent};
+            my $act  = $r->{action} // die "-m recent needs one of --set, --rcheck, --update or --remove\n";
+            my $list = defined $r->{name} ? $r->{name} : 'DEFAULT';
+            my $sec  = $r->{seconds};
+            my $set  = "recent_$list";
+
+            die "unsupported recent list name [$list]\n" unless $list =~ /^\w+$/;
+            die "-m recent --$act needs --seconds\n" if $act =~ /^(?:rcheck|update)$/ and !defined $sec;
+            die "negation is only supported with --rcheck\n" if $r->{neg} and $act ne 'rcheck';
+            die "--hitcount is only supported with --update\n" if defined $r->{hitcount} and $act ne 'update';
+
+            push @dyn, { name => $set, kind => 'recent', seconds => $sec, list => $list };
+
+            if ( defined $r->{hitcount} )
+            {
+                # no list can count hits in a window: use a per-source token bucket (see the header comment)
+                my ( $rate, $burst ) = _hit_rate( $r->{hitcount}, $sec );
+                my $meter = "rhits_$list";
+                push @dyn, { name => $meter, kind => 'rhits', seconds => $sec, list => $list };
+                if ( defined $burst )
+                {
+                    push @parts, "add \@$meter { $ip saddr limit rate over $rate burst $burst packets }";
+                    push @sets, $meter;
+                }
+                # hitcount 1: the packet itself is already the first hit, so the match is unconditional
+            }
+            else
+            {
+                push @sets, $set;
+                if    ( $act eq 'set' )    { push @parts, "update \@$set { $ip saddr }" }
+                elsif ( $act eq 'rcheck' ) { push @parts, "$ip saddr " . ( $r->{neg} ? '!= ' : '' ) . "\@$set" }
+                elsif ( $act eq 'update' ) { push @parts, "$ip saddr \@$set update \@$set { $ip saddr }" }
+                else                       { push @parts, "$ip saddr \@$set delete \@$set { $ip saddr }" }
+            }
         }
         elsif ( ref $x eq 'HASH' )   { push @parts, _limit( $x ) }
         elsif ( $x eq "\0PROTO" )    { push @parts, "meta l4proto $proto" unless $implied }
@@ -551,7 +661,18 @@ sub _spec
     push @parts, 'counter';
 
     my $jump;
-    if ( defined $target )
+    if ( defined $target and $target eq 'CT' )
+    {
+        my $h = $topt->{helper};
+        die "-j CT needs --helper NAME (the only form csf uses)\n" unless defined $h;
+        die "invalid helper name [$h]\n" unless $h =~ /^[a-z0-9]+$/;
+        die "-j CT --helper needs -p tcp or -p udp\n" unless defined $proto and $proto =~ /^(?:tcp|udp)$/;
+        my $obj = "csf_$h";
+        push @dyn, { name => $obj, kind => 'helper', type => $h, proto => $proto };
+        push @sets, $obj;
+        push @parts, "ct helper set \"$obj\"";
+    }
+    elsif ( defined $target )
     {
         my ( $verdict, $jmp ) = $self->_verdict( $fam, $table, $target, $topt );
         push @parts, $verdict;
@@ -559,6 +680,39 @@ sub _spec
     }
 
     return ( join( ' ', @parts ), $jump, \@sets, \@dyn );
+}
+
+# #
+#   Spec › hitcount -> token bucket
+#
+#   iptables: "block the Cth NEW packet from a source within S seconds".
+#   nft limit: a bucket of `burst` packets that refills at `rate` (measured on a
+#   real kernel: exactly `burst` packets pass before the first refusal, and the
+#   refill is the configured rate). So burst = C-1 and rate = C per S seconds.
+#   nft only knows second/minute/hour/day/week as units and whole numbers, so
+#   the smallest unit that gives a rate of at least 10 is used (rounding error
+#   <= 5%); a rate that low in weeks is clamped to at least 1.
+#   burst must be at least 1: C = 1 means every packet is over the limit.
+#
+#   @returns    ( "60/hour", 4 ) or ( undef, undef ) for C = 1
+# #
+
+sub _hit_rate
+{
+    my ( $count, $seconds ) = @_;
+
+    my $burst = $count - 1;
+    return ( undef, undef ) if $burst < 1;
+
+    foreach my $u ( [ second => 1 ], [ minute => 60 ], [ hour => 3600 ], [ day => 86400 ], [ week => 604800 ] )
+    {
+        my $v = $count * $u->[1] / $seconds;
+        next unless $v >= 10 or $u->[0] eq 'week';
+
+        my $r = int( $v + 0.5 );
+        $r = 1 if $r < 1;
+        return ( "$r/$u->[0]", $burst );
+    }
 }
 
 # #
@@ -769,14 +923,14 @@ sub _model_apply
         }
         else
         {
-            foreach my $c ( values %{ $m->{chains} } ) { $c->{rules} = [] if $c->{table} eq $table }
+            foreach my $c ( values %{ $m->{chains} } ) { $c->{rules} = [] if $c->{table} eq $table or ( $table eq 'raw' and $c->{table} eq 'ct' ) }
         }
         return;
     }
 
     if ( $verb eq 'X' )
     {
-        my @del = defined $chain ? ( $nc ) : grep { $m->{chains}{ $_ }{table} eq $table and !$m->{chains}{ $_ }{base} } keys %{ $m->{chains} };
+        my @del = defined $chain ? ( $nc ) : grep { ( $m->{chains}{ $_ }{table} eq $table or ( $table eq 'raw' and $m->{chains}{ $_ }{table} eq 'ct' ) ) and !$m->{chains}{ $_ }{base} } keys %{ $m->{chains} };
         foreach my $n ( @del )
         {
             die "No chain/target/match by that name.\n" unless exists $m->{chains}{ $n };
@@ -797,11 +951,23 @@ sub _model_apply
 
     my $rule = { text => $t->{text}, key => $t->{key}, jump => $t->{jump}, sets => $t->{sets} || [] };
 
-    foreach my $d ( @{ $t->{dynsets} || [] } )
+    foreach my $d ( @{ $t->{dyn} || [] } )
     {
-        next if exists $m->{sets}{ $d };
-        $m->{sets}{ $d } = { kind => 'connlimit', elems => {} };
-        push @{ $m->{setorder} }, $d;
+        my $have = $m->{sets}{ $d->{name} };
+        if ( !$have )
+        {
+            $m->{sets}{ $d->{name} } = { %{ $d }, elems => {} };
+            push @{ $m->{setorder} }, $d->{name};
+            next;
+        }
+
+        # a recent list is sized by the --seconds it is checked with; every check must agree
+        if ( defined $d->{seconds} )
+        {
+            die "recent list [$d->{list}] is used with different --seconds ($have->{seconds} and $d->{seconds}); one list needs one timeout\n"
+                if defined $have->{seconds} and $have->{seconds} != $d->{seconds};
+            $have->{seconds} = $d->{seconds};
+        }
     }
 
     if ( $verb eq 'A' )
@@ -852,7 +1018,7 @@ sub render
         # sets first: a rule can only refer to a set that is declared above it
         foreach my $sname ( @{ $m->{setorder} } )
         {
-            if ( ( $m->{sets}{ $sname }{kind} // '' ) eq 'connlimit' ) { push @out, $self->_render_connlimit_set( $fam, $sname ) }
+            if ( defined $m->{sets}{ $sname }{kind} ) { push @out, $self->_render_dyn( $fam, $m->{sets}{ $sname } ) }
             else { push @out, $self->_render_set( $fam, $sname, [ values %{ $m->{sets}{ $sname }{elems} } ] ) }
         }
 
@@ -999,13 +1165,10 @@ sub _live_stmts
         my ( $type, $hook, $prio ) = @{ $BASE{ $table }{ $t->{chain} } };
         return ( "add chain $kw $tb $nc { type $type hook $hook priority $prio; policy " . lc( $t->{policy} ) . "; }" );
     }
-    # a connlimit rule needs its counter set; `add set` is idempotent
+    # a rule that needs a counter set / recent list / helper object creates it first (`add` is idempotent)
     if ( $verb =~ /^[AI]$/ )
     {
-        foreach my $d ( @{ $t->{dynsets} || [] } )
-        {
-            push @pre, "add set $kw $tb $d { type " . ( $t->{family} == 6 ? 'ipv6_addr' : 'ipv4_addr' ) . "; size " . CONNLIMIT_SIZE . "; flags dynamic; }";
-        }
+        push @pre, $self->_dyn_stmt( $t->{family}, $_ ) foreach @{ $t->{dyn} || [] };
     }
 
     if ( $verb eq 'A' ) { return ( @pre, "add rule $kw $tb $nc $t->{text} comment \"c:$t->{key}\"" ) }
@@ -1164,13 +1327,14 @@ sub save
     my ( $out, $st ) = $self->_nft( undef, ( $opt{terse} ? ( '-t' ) : () ), 'list', 'table', $FAMILY_KW{ $family }, TABLE_NAME );
     return () unless defined $st and $st == 0;
 
-    return _drop_connlimit_state( @{ $out } );
+    return _drop_dynamic_state( @{ $out } );
 }
 
-# The live counters of the connlimit sets are connection state, not configuration: they must not
-# be written to a saved ruleset (they could not be loaded again, and would be stale anyway).
-# Keeps the set declaration, drops its `elements = { ... }` block.
-sub _drop_connlimit_state
+# The contents of the connlimit counters, recent lists and hit meters are flow state, not
+# configuration: they must not be written to a saved ruleset (they would be stale after a restart;
+# a port-knocking entry or a flood counter must not survive a reboot). Keeps each set's
+# declaration, drops its `elements = { ... }` block.
+sub _drop_dynamic_state
 {
     my @in = @_;
     my @out;
@@ -1185,7 +1349,7 @@ sub _drop_connlimit_state
             next;
         }
 
-        if ( $l =~ /^\s*set\s+connlimit_\w+\s*\{/ ) { $in_set = 1 }
+        if ( $l =~ /^\s*set\s+((?:connlimit|recent|rhits)_\w+)\s*\{/ ) { $in_set = 1 }
         elsif ( $in_set and $l =~ /^\s*\}\s*$/ )      { $in_set = 0 }
         elsif ( $in_set and $l =~ /^\s*elements\s*=\s*\{/ )
         {
@@ -1413,18 +1577,47 @@ sub _render_set
 #   Sets › batch mode (the model)
 # #
 
-# A dynamic set that holds the per-source connection counters of one connlimit rule.
-# `flags dynamic,timeout` is rejected by the kernel for ct count (checked on Alma 10), so no timeout.
-sub _connlimit_decl
+# Dynamic sets and objects that rules need, by kind:
+#   connlimit   per-source connection counters of one connlimit rule (`flags dynamic,timeout`
+#               is rejected by the kernel together with ct count, checked on Alma 10)
+#   recent      a -m recent list: entries expire after the list's --seconds
+#   rhits       the per-source token buckets that stand in for --hitcount
+#   helper      a `ct helper` object
+# These hold connection/flow state, never configuration: save() leaves their contents out.
+
+sub _is_dynamic_name { return $_[0] =~ /^(?:connlimit|recent|rhits)_/ ? 1 : 0 }
+
+# the block that declares one of them, inside `table ... {`
+sub _render_dyn
 {
-    my ( $fam, $name ) = @_;
-    return ( "\tset $name {", "\t\ttype " . ( $fam == 6 ? 'ipv6_addr' : 'ipv4_addr' ), "\t\tsize " . CONNLIMIT_SIZE, "\t\tflags dynamic", "\t}" );
+    my ( $self, $fam, $spec ) = @_;
+    my ( $name, $kind ) = ( $spec->{name}, $spec->{kind} );
+    my $type = $fam == 6 ? 'ipv6_addr' : 'ipv4_addr';
+
+    if ( $kind eq 'helper' )
+    {
+        return ( "\tct helper $name {", "\t\ttype \"$spec->{type}\" protocol $spec->{proto}", "\t\tl3proto " . ( $fam == 6 ? 'ip6' : 'ip' ), "\t}" );
+    }
+
+    return ( "\tset $name {", "\t\ttype $type", "\t\tsize " . CONNLIMIT_SIZE, "\t\tflags dynamic", "\t}" ) if $kind eq 'connlimit';
+
+    die "recent list [$spec->{list}] is never checked with --seconds, so its timeout cannot be set\n" unless defined $spec->{seconds};
+    return ( "\tset $name {", "\t\ttype $type", "\t\tsize " . CONNLIMIT_SIZE, "\t\tflags dynamic,timeout", "\t\ttimeout $spec->{seconds}s", "\t}" );
 }
 
-sub _render_connlimit_set
+# the single statement that creates one of them live (idempotent `add`)
+sub _dyn_stmt
 {
-    my ( $self, $fam, $name ) = @_;
-    return _connlimit_decl( $fam, $name );
+    my ( $self, $fam, $spec ) = @_;
+    my ( $name, $kind ) = ( $spec->{name}, $spec->{kind} );
+    my $kw   = $FAMILY_KW{ $fam };
+    my $type = $fam == 6 ? 'ipv6_addr' : 'ipv4_addr';
+
+    return "add ct helper $kw " . TABLE_NAME . " $name { type \"$spec->{type}\" protocol $spec->{proto}; l3proto " . ( $fam == 6 ? 'ip6' : 'ip' ) . "; }" if $kind eq 'helper';
+    return "add set $kw " . TABLE_NAME . " $name { type $type; size " . CONNLIMIT_SIZE . "; flags dynamic; }" if $kind eq 'connlimit';
+
+    die "recent list [$spec->{list}] needs --seconds to be created\n" unless defined $spec->{seconds};
+    return "add set $kw " . TABLE_NAME . " $name { type $type; size " . CONNLIMIT_SIZE . "; flags dynamic,timeout; timeout $spec->{seconds}s; }";
 }
 
 sub _bset
@@ -1693,7 +1886,7 @@ sub set_find
     {
         next unless $l =~ /^\s*set\s+(\w+)\s*\{/;
         my $name = $1;
-        next if $name =~ /^connlimit_/;         # per-rule connection counters, not address lists
+        next if _is_dynamic_name( $name );      # flow state (counters, recent lists), not address lists
 
         my ( undef, $s ) = $self->_nft( undef, 'get', 'element', $kw, TABLE_NAME, $name, "{ $ip }" );
         push @hits, $name if defined $s and $s == 0;

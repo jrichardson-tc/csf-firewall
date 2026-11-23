@@ -1,14 +1,17 @@
 # nftables backend — Phase 4: features that need native nft constructs
 
-Status: **in progress.** CONNLIMIT is implemented and verified on a real kernel, including real traffic.
-`-m recent` (PORTFLOOD, PORTKNOCKING) and the FTP helper are still to do.
+Status: **complete.** All four items are implemented and verified on a real kernel, including real traffic
+(AlmaLinux 10.3, kernel 6.12, nft 1.1.5). Two behaviours differ from iptables and are documented below
+(PORTFLOOD semantics, the helper chain priority).
 
-| Feature | Option | State |
-|---|---|---|
-| Connection limit | `CONNLIMIT` | done, verified on AlmaLinux 10.3 (this page) |
-| `-m recent` | `PORTFLOOD`, `PORTKNOCKING` | not yet |
-| FTP conntrack helper | `USE_FTPHELPER` | not yet |
-| `csf --trace` | | not yet |
+| Feature | Option | nft implementation | Fidelity |
+|---|---|---|---|
+| Connection limit | `CONNLIMIT` | per-rule dynamic set + `ct count over N` | same behaviour |
+| Port knocking | `PORTKNOCKING` | timed sets (`-m recent` as sets with a timeout) | same behaviour |
+| Port flood | `PORTFLOOD` | per-source token bucket (`limit rate over`) | close, not identical (see below) |
+| FTP helper | `USE_FTPHELPER` | `ct helper` object + `ct helper set` + `ct helper "ftp"` | same behaviour |
+| `csf --trace` | | `meta nftrace set 1`, watch with `nft monitor trace` | different viewer |
+| TARPIT | `DROP`/`DROP_OUT` | none | falls back to DROP with a warning |
 
 ## CONNLIMIT
 
@@ -100,3 +103,109 @@ that were exactly that. Real servers close their sockets; the test now does too.
 - A set holds at most 65,535 source addresses (`CONNLIMIT_SIZE`); with the idle cleanup above, only addresses
   with a live connection occupy an entry.
 - Not exercised: very many simultaneous sources (tens of thousands), and a SYN flood against the counter.
+
+## Recent lists: PORTKNOCKING and PORTFLOOD
+
+xt_recent keeps, per list name, the addresses seen with timestamps. `-m recent` as csf uses it has five forms,
+and the backend turns each into a statement on a dynamic set `recent_<list>` with `flags dynamic,timeout`:
+
+| iptables | nft |
+|---|---|
+| `-m recent --set --name L` | `update @recent_L { ip saddr }` |
+| `-m recent --rcheck --seconds S --name L` | `ip saddr @recent_L` |
+| `-m recent --update --seconds S --name L` | `ip saddr @recent_L update @recent_L { ip saddr }` |
+| `-m recent --name L --remove` | `ip saddr @recent_L delete @recent_L { ip saddr }` |
+| `-m recent --update --seconds S --hitcount C --name L` | `add @rhits_L { ip saddr limit rate over R burst C-1 packets }` |
+
+- **The timeout is the `--seconds` the list is checked with.** The element's lifetime is the "seen within S
+  seconds" test, so presence is exact. The set is declared with that timeout; every check of one list must agree
+  (a second, different `--seconds` is refused when its rule arrives), and a list nothing ever checks is refused at
+  render time because it has no timeout.
+- **Name is `recent_<name>`**, keyed on `ip saddr` / `ip6 saddr`, in the same table as the rules (v4 and v6 each
+  have their own). A list name may contain only word characters.
+- **Not supported** (refused with a clear message): `--rdest`, `--mask`, `--rttl`, `--reap`, `--hitcount` with
+  anything but `--update`, negation of anything but `--rcheck`, more than one `-m recent` in one rule.
+
+### PORTKNOCKING: exact
+
+csf's knocking rules only use `--set`, `--rcheck --seconds T`, and `--remove`, which are pure presence tests. The
+sequence behaves as with iptables: the knocks in order open the port for that source and no other; a wrong order, a
+skipped knock or an incomplete sequence does not; the opening expires `T` seconds after the last knock and
+`--rcheck` does not refresh it. Verified with real connections (see below).
+
+### PORTFLOOD: close, not identical
+
+`--hitcount` needs a count of hits within a window, which no nft construct provides. The backend uses a
+per-source token bucket instead (`limit rate over R burst C-1 packets`). Measured on the kernel: with `burst B`,
+exactly B packets pass before the first refusal (not rate+burst), and the bucket refills at the configured rate.
+So `PORTFLOOD = "22;tcp;5;300"` becomes "4 new connections pass, the 5th is dropped, one more is admitted every
+60 s" (`60/hour burst 4`).
+
+| | iptables `recent` | nft token bucket |
+|---|---|---|
+| first C-1 new connections | pass | pass |
+| the C-th within S seconds | dropped | dropped |
+| while the attacker keeps going | stays blocked as long as >= C hits fall in the last S seconds (every dropped attempt is recorded too) | admits one connection per S/C seconds (dropped attempts cost nothing) |
+| after the attacker stops | unblocked once fewer than C hits remain in the window | bucket refills at C per S seconds; the entry itself expires S seconds after it was created |
+
+The average admitted rate is the same (C per S), but a sustained flood is not held to zero as with iptables:
+it is held to C/S. That is the nft way of "limiting new connections per time interval", which is what the option
+is documented to do. nft only knows second/minute/hour/day/week and whole numbers, so the rate is expressed in the
+smallest unit where it is at least 10 (rounding error at most 5%, exact for the usual values: 5 per 300 s = 60/hour,
+20 per 10 s = 120/minute). `PORTFLOOD = "x;tcp;1;S"` (one hit) cannot have a bucket (burst must be at least 1): the
+match is unconditional, as with iptables where the packet itself is the first hit. `--set` is still emitted as a
+list update; it is redundant next to the bucket and costs one set write per new connection.
+
+## FTP helper (USE_FTPHELPER)
+
+```
+iptables -t raw -A PREROUTING -p tcp --dport 21 -j CT --helper ftp          (and OUTPUT)
+iptables -A INPUT  -m state --state RELATED -m helper --helper ftp -j ACCEPT   (and OUTPUT)
+```
+becomes a `ct helper csf_ftp { type "ftp" protocol tcp; l3proto ip }` object per table, `ct helper set "csf_ftp"`
+and `ct helper "ftp"` as the match.
+
+**The helper assignment does not go in the raw chains.** First implementation, found by the real-traffic test:
+with `ct helper set` in a chain at raw priority (-300) the FTP data connection was never admitted, and neither was
+anything else, because no expectation is created at all. iptables' CT target works in the raw table because it
+attaches its own conntrack template; nft's `ct helper set` needs the conntrack entry itself, which is allocated at
+the conntrack hook (-200). Measured: blocked at -300 and -200, admitted from -199 up. The backend therefore sends
+`-t raw ... -j CT --helper X` to chains `CT_PREROUTING` / `CT_OUTPUT` at priority -199 and leaves every other raw
+rule (notably `TRACE`) in the early raw chains. `iptables -t raw -F/-X` and `-D` reach the CT chains too. The
+match `ct state related ct helper "ftp"` works as it reads (checked against `ct state related` alone and
+`ct status expected`: all admit, and the helper match is the narrowest).
+
+The module `nf_conntrack_ftp` is loaded on demand by the kernel when the object is created.
+
+## csf --trace
+
+`-j TRACE` already translated (`meta nftrace set 1` in the raw chain). nft does not write traces to the kernel log;
+`csf --trace add IP` therefore tells the user to run `nft monitor trace`. `--trace remove` deletes the rule by its
+tag. Verified: the traced SYN appears in `nft monitor trace` for our table; after the remove nothing is traced.
+
+### Verified (Phase 4 as a whole)
+
+- `tests/NFT.t` (120 subtests): translation of every form, refusals (about 25 cases), batch/FASTSTART/live
+  statements, hit-rate mapping table, helper routing, state filtering, trace. 21 deliberate breakages of the code
+  were each caught.
+- `tests/trace/compare.sh` (48 checks): the real `csf.pl` with each feature on, one transaction, correct sets,
+  buckets and chains; the features are no longer switched off. That "not switched off" check runs in `-s` mode
+  and has a control (TARPIT still warns), because config warnings are not printed by the `-sf` the matrix uses; an
+  earlier version of the check could not have failed.
+- **Real kernel, validation:** `csf -r` run from a private copy on the box with CONNLIMIT, PORTFLOOD,
+  PORTKNOCKING, PORTKNOCKING_LOG and USE_FTPHELPER all on produced a 723-line script that the kernel accepts,
+  both families.
+- **Real kernel, traffic:** `tests/kernel/nft-phase4-behavior.pl`, 25 checks, all pass:
+  FTP passive data connection admitted only with the helper (and not without it, and not by connecting to the data
+  port directly); PORTFLOOD admits 3 of 8 rapid connections, refills about one per 2.5 s, forgets after the
+  window, and does not affect other sources; PORTKNOCKING opens on the right sequence only, per source, expires
+  after the timeout, loses its entries on save/restore; `--trace` add and remove.
+  Afterwards the box's tables were identical and no process was left.
+
+### NOT verified
+
+- IPv6 behaviour of PORTFLOOD, PORTKNOCKING and the helper with real traffic (the v6 rulesets are generated,
+  tested as text and accepted by the kernel; traffic was exercised over IPv4 only. CONNLIMIT v6 was exercised).
+- A real FTP client against the real FTP server through csf's full ruleset (the test uses a minimal PASV server).
+- Behaviour under NAT (nf_nat_ftp) and with other helpers assigned by the user's own hooks.
+- Sustained floods and very many sources against the buckets.

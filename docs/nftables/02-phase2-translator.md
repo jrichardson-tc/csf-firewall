@@ -57,9 +57,9 @@ Each is removed from this list in the phase that implements it.
 | Option | Why | Phase |
 |---|---|---|
 | ~~`LF_IPSET`~~ | now supported with native sets, see `03-phase3-sets.md` | done in 3 |
-| `PORTFLOOD`, `PORTKNOCKING` | need `-m recent` | 4 |
+| ~~`PORTFLOOD`, `PORTKNOCKING`~~ | now supported, see `04-phase4-native-features.md` | done in 4 |
 | ~~`CONNLIMIT`~~ | now supported with per-rule dynamic sets, see `04-phase4-native-features.md` | done in 4 |
-| `USE_FTPHELPER` | needs the conntrack helper | 4 |
+| ~~`USE_FTPHELPER`~~ | now supported, see `04-phase4-native-features.md` | done in 4 |
 | `DROP/DROP_OUT = TARPIT` | no nft equivalent; falls back to `DROP` | n/a |
 
 The translator also refuses these constructs with a clear `nft:` message instead of emitting

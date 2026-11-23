@@ -237,32 +237,28 @@ sub loadconfig
 	my $ipt_backend 			= ( $backend eq 'iptables' ) ? 1 : 0;
 
 	# #
-	#	Firewall › Backend › nft › Features not ported yet
+	#	Firewall › Backend › nft › Features that differ or are not ported
 	#
-	#	LF_IPSET is supported: with this backend it means native nft sets (no
-	#	ipset binary needed). LF_IPSET_HASHSIZE / LF_IPSET_MAXELEM do not apply.
-	#	CONNLIMIT is supported: each rule gets a dynamic set with `ct count over N`.
+	#	Every csf feature now has an nftables implementation:
 	#
-	#	These need nftables constructs that are not implemented (see
-	#	docs/nftables/). Rather than letting csf fail half way through a start,
-	#	turn them off and say so. Each entry is removed as its phase lands.
+	#		LF_IPSET		native nft sets (no ipset binary). LF_IPSET_HASHSIZE /
+	#						LF_IPSET_MAXELEM do not apply.
+	#		CONNLIMIT		a dynamic set per rule with `ct count over N`
+	#		PORTKNOCKING	timed sets (exact)
+	#		PORTFLOOD		a per-source token bucket (close, not identical: see
+	#						docs/nftables/04-phase4-native-features.md)
+	#		USE_FTPHELPER	a `ct helper` object
 	#
-	#		PORTFLOOD		Phase 4 (-m recent)
-	#		PORTKNOCKING	Phase 4 (-m recent)
-	#		USE_FTPHELPER	Phase 4 (conntrack helper)
-	#		TARPIT			no nftables equivalent; falls back to DROP
+	#	The one thing with no equivalent is TARPIT: it falls back to DROP.
+	#	@off is the place to put a feature that must be switched off with a
+	#	warning rather than let csf fail half way through a start.
 	# #
 
 	if ( !$ipt_backend )
 	{
 		$config{IPTABLESWAIT} = '';
 
-		my @off =
-		(
-			[ 'PORTFLOOD',     '', 'needs -m recent, planned for a later phase' ],
-			[ 'PORTKNOCKING',  '', 'needs -m recent, planned for a later phase' ],
-			[ 'USE_FTPHELPER', 0,  'needs the conntrack helper, planned for a later phase' ],
-		);
+		my @off = ();       # [ 'OPTION', value_when_off, 'why' ]
 
 		foreach my $o ( @off )
 		{
