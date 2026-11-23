@@ -109,6 +109,14 @@ if sed 's/\x1b\[[0-9;]*m//g' "$WORK/run/nft_grep/stdout.txt" | grep -q '^IPSET: 
 "$HERE/run.sh" "$new" nft_grep 0 nft -g 9.9.9.9
 if sed 's/\x1b\[[0-9;]*m//g' "$WORK/run/nft_grep/stdout.txt" | grep -q '^IPSET: No matches found for 9.9.9.9$'; then ok "csf -g reports no set match"; else bad "csf -g no set match"; fi
 
+# csf --trace: the rule goes into the raw chain, and the user is told where nft traces appear
+"$HERE/run.sh" "$new" nft_trace 0 nft --trace add 192.0.2.5
+if grep -q '^insert rule ip csf RAW_PREROUTING tcp flags .* ip saddr 192.0.2.5 counter meta nftrace set 1 comment' "$WORK/run/nft_trace/tr/trace.txt" \
+   && sed 's/\x1b\[[0-9;]*m//g' "$WORK/run/nft_trace/stdout.txt" | grep -q 'nft monitor trace'; then ok "csf --trace add: nftrace rule in the raw chain, and the output points to 'nft monitor trace'"
+else bad "csf --trace add (nft)"; cat "$WORK/run/nft_trace/stdout.txt"; fi
+"$HERE/run.sh" "$new" ipt_trace 0 iptables --trace add 192.0.2.5
+if grep -q 'TRACE' "$WORK/run/ipt_trace/tr/trace.txt" && ! grep -q 'nft monitor' "$WORK/run/ipt_trace/stdout.txt"; then ok "csf --trace add on the iptables backend is unchanged (no nft hint)"; else bad "csf --trace add (iptables)"; fi
+
 echo "nftables backend: feature matrix (each must load as ONE transaction and parse)"
 matrix() { # <name> <CONF_SET...>
   local name=$1; shift
@@ -141,8 +149,25 @@ u=$(grep -c 'add @connlimit_[0-9a-f]* { ip6\? saddr ct count over' "$cl/rs.nft")
 if [ "$n4" = 2 ] && [ "$n6" = 2 ] && [ "$u" = 4 ]; then ok "CONNLIMIT: 2 ports x 2 families = 4 counter sets, 4 rules using them"; else bad "CONNLIMIT sets: v4=$n4 v6=$n6 uses=$u"; fi
 if grep -q 'ip saddr ct count over 5 }' "$cl/rs.nft" && grep -q 'ip6 saddr ct count over 50 }' "$cl/rs.nft"; then ok "CONNLIMIT: limits and per-family keys carried over (5 / 50, ip saddr / ip6 saddr)"; else bad "CONNLIMIT limits/keys"; fi
 if grep -q 'log prefix "Firewall: \*ConnLimit\* "' "$cl/rs.nft" && grep -q 'counter reject with tcp reset' "$cl/rs.nft"; then ok "CONNLIMIT: CONNLIMIT chain logs and resets"; else bad "CONNLIMIT chain contents"; fi
-if ! sed 's/\x1b\[[0-9;]*m//g' "$cl/stdout.txt" | grep -qi 'CONNLIMIT is not supported'; then ok "CONNLIMIT: no longer switched off with a warning"; else bad "CONNLIMIT still disabled"; fi
-matrix unsupported 'PORTFLOOD=22;tcp;5;300' 'USE_FTPHELPER=21' 'DROP=TARPIT'
+matrix portflood  'PORTFLOOD=22;tcp;5;300,80;tcp;20;10' IPV6=1
+pf=$WORK/run/nftm_portflood
+nb=$(grep -c 'add @rhits_[0-9]* { ip6\? saddr limit rate over' "$pf/rs.nft")
+if [ "$nb" = 4 ] && grep -q 'ip saddr limit rate over 60/hour burst 4 packets } counter jump PORTFLOOD' "$pf/rs.nft" && grep -q 'ip6 saddr limit rate over 120/minute burst 19 packets } counter jump PORTFLOOD' "$pf/rs.nft"; then ok "PORTFLOOD: 2 ports x 2 families = 4 buckets (5/300s = 60/hour burst 4, 20/10s = 120/minute burst 19)"; else bad "PORTFLOOD buckets ($nb)"; fi
+matrix portknock  'PORTKNOCKING=22;TCP;20;7000;8000;9000' PORTKNOCKING_LOG=1
+pk=$WORK/run/nftm_portknock
+nl=$(grep -c '^	set recent_PK_22_S[123] {' "$pk/rs.nft")
+if [ "$nl" = 3 ] && [ "$(grep -c 'timeout 20s' "$pk/rs.nft")" = 3 ] && grep -q 'ip saddr @recent_PK_22_S3 counter accept' "$pk/rs.nft" && grep -q 'delete @recent_PK_22_S1 { ip saddr }' "$pk/rs.nft"; then ok "PORTKNOCKING: 3 timed lists, final accept, remove-on-advance"; else bad "PORTKNOCKING lists ($nl)"; fi
+matrix ftphelper  USE_FTPHELPER=21 IPV6=1
+fh=$WORK/run/nftm_ftphelper
+if [ "$(grep -c '^	ct helper csf_ftp {' "$fh/rs.nft")" = 2 ] && grep -q 'ct helper set "csf_ftp"' "$fh/rs.nft" && grep -q 'ct state related ct helper "ftp"' "$fh/rs.nft"; then ok "USE_FTPHELPER: helper object per family, assigned in the raw chains, related traffic accepted"; else bad "USE_FTPHELPER"; fi
+# Config warnings are only printed by -s/-r/-ra (not by the -sf the matrix uses), so a check that a warning is
+# ABSENT must run in that mode, and must prove it can see a warning at all (TARPIT is the control).
+warnrun() { local name=$1; shift; CONF_SET="$*" "$HERE/run.sh" "$new" "nftw_$name" 0 nft -s; sed 's/\x1b\[[0-9;]*m//g' "$WORK/run/nftw_$name/stdout.txt"; }
+if warnrun tarpit 'DROP=TARPIT' | grep -q 'TARPIT.*no nftables equivalent'; then ok "warnings are visible in this mode (control: TARPIT falls back to DROP with a warning)"
+else bad "control failed: the TARPIT warning is not visible, so the checks below prove nothing"; fi
+all=$(warnrun features 'CONNLIMIT=22;5' 'PORTFLOOD=22;tcp;5;300' 'PORTKNOCKING=22;TCP;20;7000;8000;9000' 'USE_FTPHELPER=21')
+if ! printf '%s\n' "$all" | grep -qiE 'is not supported by the nftables backend|\) - disabled'; then ok "CONNLIMIT, PORTFLOOD, PORTKNOCKING and USE_FTPHELPER are no longer switched off"; else bad "a feature is still disabled:"; printf '%s\n' "$all" | grep -iE 'not supported|disabled'; fi
+if [ "$(cat "$WORK/run/nftw_features/exit.txt")" = "exit=0" ]; then ok "all four together start cleanly"; else bad "all four together: $(cat "$WORK/run/nftw_features/exit.txt")"; fi
 
 echo "lfd.pl nft path (iptablescmd / syscommand / faststart)"
 bash "$HERE/lfd-compare.sh" --nft "$new" "$GOLD" || fail=1

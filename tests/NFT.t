@@ -247,14 +247,28 @@ subtest 'translator › unsupported input fails with a message, never silently' 
         '-m set --match-set x src,dst'              => qr/unsupported --match-set direction \[src,dst\]/,
         '-m set --match-set x'                      => qr/option --match-set needs a value/,
         '-m set --match-set bad-name src'           => qr/unsupported set name \[bad-name\]/,
-        '-m recent --set --name x'                  => qr/-m recent is not supported/,
+        '-m recent --set --rdest'                   => qr/--rdest is not supported/,
+        '-m recent --set --mask 255.255.255.0'      => qr/--mask is not supported/,
+        '-m recent --rcheck --rttl --seconds 5'     => qr/--rttl is not supported/,
+        '-m recent --name x'                        => qr/-m recent needs one of --set, --rcheck, --update or --remove/,
+        '-m recent --rcheck --name x'               => qr/--rcheck needs --seconds/,
+        '-m recent --update --name x'               => qr/--update needs --seconds/,
+        '-m recent --set --name a-b'                => qr/unsupported recent list name \[a-b\]/,
+        '-m recent --rcheck --hitcount 3 --seconds 5 --name x' => qr/--hitcount is only supported with --update/,
+        '-m recent --set --remove'                  => qr/takes only one of/,
+        '-m recent --set --seconds x'               => qr/invalid --seconds \[x\]/,
+        '-m recent --set --hitcount 0'              => qr/invalid --hitcount \[0\]/,
+        '-m recent --set -m recent --remove'        => qr/only one -m recent per rule/,
+        '-m recent ! --update --seconds 5 --name x' => qr/negation is only supported with --rcheck/,
+        '--rcheck'                                  => qr/--rcheck needs -m recent/,
+        '--seconds 5'                               => qr/--seconds needs -m recent/,
+        '-m helper --helper bad/name'               => qr/invalid helper name \[bad\/name\]/,
         '-m connlimit --connlimit-above x'          => qr/invalid --connlimit-above \[x\]/,
         '-m connlimit --connlimit-above'            => qr/option --connlimit-above needs a value/,
         '-m connlimit ! --connlimit-above 5'        => qr/negated --connlimit-above is not supported/,
         '-m connlimit --connlimit-upto 5'           => qr/--connlimit-upto is not supported/,
         '-m connlimit --connlimit-above 5 --connlimit-mask 24' => qr/--connlimit-mask is not supported/,
         '-m connlimit --connlimit-above 5 --connlimit-daddr'   => qr/--connlimit-daddr is not supported/,
-        '-m helper --helper ftp'                    => qr/-m helper is not supported/,
         '-m bogus'                                  => qr/unsupported match module \[bogus\]/,
         '--bogus-option'                            => qr/unsupported option \[--bogus-option\]/,
         '-p sctp'                                   => qr/unsupported protocol \[sctp\]/,
@@ -267,7 +281,10 @@ subtest 'translator › unsupported input fails with a message, never silently' 
         '-m limit --limit x'                        => qr/invalid --limit/,
         '-p tcp --dport 22x'                        => qr/invalid port/,
         '-j TARPIT'                                 => qr/target \[TARPIT\] is not supported/,
-        '-j CT --helper ftp'                        => qr/unsupported option \[--helper\] for target \[CT\]/,
+        '-j CT --helper ftp'                        => qr/-j CT --helper needs -p tcp or -p udp/,
+        '-p tcp -j CT'                              => qr/-j CT needs --helper NAME/,
+        '-p tcp -j CT --helper FTP'                 => qr/invalid helper name \[FTP\]/,
+        '-p tcp -j CT --notrack'                    => qr/unsupported option \[--notrack\] for target \[CT\]/,
         '-j DNAT'                                   => qr/DNAT needs --to-destination/,
         '-j REJECT --reject-with bogus'             => qr/unsupported --reject-with/,
         '-j LOG --log-level 4'                      => qr/unsupported option \[--log-level\]/,
@@ -301,8 +318,8 @@ subtest 'translator › unsupported input fails with a message, never silently' 
 subtest 'rule() › errors are returned, not thrown' => sub
 {
     my ( $f, $calls ) = nft();
-    my @r = $f->rule( 1, '/sbin/iptables -A X -m recent --set --name a -j DROP' );
-    like( $r[0], qr/^nft: -m recent is not supported/, 'error line is prefixed "nft:"' );
+    my @r = $f->rule( 1, '/sbin/iptables -A X -m recent --set --rdest -j DROP' );
+    like( $r[0], qr/^nft: --rdest is not supported/, 'error line is prefixed "nft:"' );
     is( scalar @{ $calls }, 0, 'nothing was sent to nft' );
 };
 
@@ -544,8 +561,8 @@ subtest 'restore_batch › batch mode feeds the model' => sub
     like( $t, qr/chain ALLOWIN \{\n\t\tip saddr 1\.2\.3\.4 counter accept .*\n\t\tip saddr 5\.6\.7\.8/, 'both rules, in order' );
     like( $t, qr/chain NAT_PREROUTING/, 'nat rule landed in the nat chain' );
 
-    @r = $f->restore_batch( 4, 'filter', [ '-A ALLOWIN -s 1.1.1.1 -j ACCEPT', '-A ALLOWIN -m recent --set --name x -j ACCEPT' ] );
-    like( $r[0], qr/^nft: -m recent/, 'translation error is reported' );
+    @r = $f->restore_batch( 4, 'filter', [ '-A ALLOWIN -s 1.1.1.1 -j ACCEPT', '-A ALLOWIN -m recent --set --rdest -j ACCEPT' ] );
+    like( $r[0], qr/^nft: --rdest is not supported/, 'translation error is reported' );
     is( $r[1], 'Error occurred at line: 2', 'in the "Error occurred at line: N" form callers parse' );
 };
 
@@ -957,7 +974,7 @@ sub cl_name
 {
     my ( $fw, $cmd ) = @_;
     my $t = $fw->translate( $cmd );
-    return $t->{dynsets}[0];
+    return $t->{dyn}[0]{name};
 }
 
 subtest 'connlimit › translation' => sub
@@ -966,8 +983,9 @@ subtest 'connlimit › translation' => sub
 
     my $t = $f->translate( $CL4 );
     like( $t->{text}, qr/^tcp flags & \(syn\|rst\|ack\|fin\) == \(syn\) tcp dport 22 add \@(connlimit_[0-9a-f]{8}) \{ ip saddr ct count over 8 \} counter jump CONNLIMIT$/, 'v4: syn + port first, then the counter, then the jump' );
-    is( scalar @{ $t->{dynsets} }, 1, 'one dynamic set' );
-    is_deeply( $t->{sets}, $t->{dynsets}, 'and the rule refers to it' );
+    is( scalar @{ $t->{dyn} }, 1, 'one dynamic set' );
+    is( $t->{dyn}[0]{kind}, 'connlimit', 'of kind connlimit' );
+    is_deeply( $t->{sets}, [ $t->{dyn}[0]{name} ], 'and the rule refers to it' );
     is( $t->{jump}, 'CONNLIMIT', 'jumps to the CONNLIMIT chain' );
 
     like( $f->translate( $CL6 )->{text}, qr/add \@connlimit_[0-9a-f]{8} \{ ip6 saddr ct count over 8 \}/, 'v6 keys on ip6 saddr' );
@@ -1084,6 +1102,264 @@ subtest 'connlimit › counters are connection state: kept out of saved rulesets
     my @hit = $g->set_find( '1.2.3.4' );
     is_deeply( \@hit, [ 'chain_DENY' ], 'found in the address set' );
     is( scalar( grep { $_->{argv}[1] eq 'get' } @{ $calls } ), 1, 'no get element was run against a connlimit set' );
+};
+
+# #
+#   Recent lists (-m recent), hit counting, FTP helper
+# #
+
+my $NEW = '-m state --state NEW';
+
+sub tr_dyn { my ( $fw, $cmd ) = @_; my $t = $fw->translate( $cmd ); return ( $t->{text}, $t->{dyn}, $t->{sets} ) }
+
+subtest 'recent › every action becomes a statement on a timed list' => sub
+{
+    my ( $f ) = nft( { IPV6 => 1 } );
+    my ( $txt, $dyn, $sets );
+
+    ( $txt, $dyn, $sets ) = tr_dyn( $f, "/sbin/iptables -A INPUT -p tcp --dport 7000 $NEW -m recent --set --name PK_22_S1" );
+    is( $txt, 'tcp dport 7000 ct state new update @recent_PK_22_S1 { ip saddr } counter', '--set adds/refreshes the source' );
+    is_deeply( $dyn, [ { name => 'recent_PK_22_S1', kind => 'recent', seconds => undef, list => 'PK_22_S1' } ], 'declares the list (timeout comes from a check)' );
+    is_deeply( $sets, [ 'recent_PK_22_S1' ], 'and refers to it' );
+
+    ( $txt, $dyn ) = tr_dyn( $f, "/sbin/iptables -A INPUT -p tcp --dport 8000 $NEW -m recent --rcheck --seconds 20 --name PK_22_S1 -j PK_22_S2_IN" );
+    is( $txt, 'tcp dport 8000 ct state new ip saddr @recent_PK_22_S1 counter jump PK_22_S2_IN', '--rcheck is membership' );
+    is( $dyn->[0]{seconds}, 20, 'the --seconds becomes the list timeout' );
+
+    ( $txt ) = tr_dyn( $f, '/sbin/iptables -A X -m recent ! --rcheck --seconds 20 --name a -j DROP' );
+    is( $txt, 'ip saddr != @recent_a counter drop', 'negated --rcheck' );
+
+    ( $txt ) = tr_dyn( $f, '/sbin/iptables -A X -m recent --update --seconds 30 --name a -j DROP' );
+    is( $txt, 'ip saddr @recent_a update @recent_a { ip saddr } counter drop', '--update is membership + refresh' );
+
+    ( $txt ) = tr_dyn( $f, '/sbin/iptables -A PK_22_S2_IN -m recent --name PK_22_S1 --remove' );
+    is( $txt, 'ip saddr @recent_PK_22_S1 delete @recent_PK_22_S1 { ip saddr } counter', '--remove matches when present and deletes (option order does not matter)' );
+
+    ( $txt ) = tr_dyn( $f, '/sbin/iptables -A X -m recent --set -j ACCEPT' );
+    is( $txt, 'update @recent_DEFAULT { ip saddr } counter accept', 'iptables names an unnamed list DEFAULT' );
+
+    ( $txt ) = tr_dyn( $f, '/sbin/ip6tables -A X -m recent --rcheck --seconds 5 --name v -j DROP' );
+    is( $txt, 'ip6 saddr @recent_v counter drop', 'v6 keys on ip6 saddr' );
+
+    ( $txt ) = tr_dyn( $f, '/sbin/iptables -A X -p tcp --dport 22 -m recent --rcheck --seconds 20 --name a -m limit --limit 30/m --limit-burst 5 -j LOG --log-prefix "Knock: "' );
+    like( $txt, qr/^tcp dport 22 ip saddr \@recent_a limit rate 30\/minute burst 5 packets counter log prefix "Knock: "/, 'a list check combines with other matches in order' );
+};
+
+subtest 'recent › --hitcount cannot be a list: it is a per-source token bucket' => sub
+{
+    my ( $f ) = nft( { IPV6 => 1 } );
+    my ( $txt, $dyn, $sets ) = tr_dyn( $f, "/sbin/iptables -A INPUT -p tcp --dport 22 $NEW -m recent --update --seconds 300 --hitcount 5 --name 22 -j PORTFLOOD" );
+    is( $txt, 'tcp dport 22 ct state new add @rhits_22 { ip saddr limit rate over 60/hour burst 4 packets } counter jump PORTFLOOD', '5 hits / 300 s = 60 per hour, bucket of 4 (the 5th is over)' );
+    is_deeply( [ map { "$_->{kind}:$_->{name}:$_->{seconds}" } @{ $dyn } ], [ 'recent:recent_22:300', 'rhits:rhits_22:300' ], 'both declared, with the window as timeout' );
+    is_deeply( $sets, [ 'rhits_22' ], 'only the bucket is referenced' );
+
+    my ( $t6 ) = tr_dyn( $f, '/sbin/ip6tables -A INPUT -p tcp --dport 22 -m recent --update --seconds 300 --hitcount 5 --name 22 -j PORTFLOOD' );
+    like( $t6, qr/add \@rhits_22 \{ ip6 saddr limit rate over 60\/hour burst 4 packets \}/, 'v6' );
+
+    my ( $one ) = tr_dyn( $f, '/sbin/iptables -A X -m recent --update --seconds 60 --hitcount 1 --name z -j DROP' );
+    is( $one, 'counter drop', 'hitcount 1: the packet is the first hit, so the match is unconditional' );
+
+    my %rate = (
+        '5,300'      => [ '60/hour', 4 ],        # exact
+        '20,10'      => [ '120/minute', 19 ],    # 2 per second
+        '10,1'       => [ '10/second', 9 ],
+        '3,7'        => [ '26/minute', 2 ],      # 25.7 rounded
+        '2,100000'   => [ '12/week', 1 ],        # very slow: weeks
+        '2,10000000' => [ '1/week', 1 ],         # slower than 1 a week is clamped
+    );
+    foreach my $k ( sort keys %rate )
+    {
+        my ( $c, $sec ) = split /,/, $k;
+        is_deeply( [ ConfigServer::Firewall::NFT::_hit_rate( $c, $sec ) ], $rate{ $k }, "rate for $c hits in ${sec}s" );
+    }
+    is_deeply( [ ConfigServer::Firewall::NFT::_hit_rate( 1, 60 ) ], [ undef, undef ], 'one hit has no bucket' );
+};
+
+subtest 'recent › batch: the knocking sequence csf emits' => sub
+{
+    my ( $f, $calls ) = nft();
+    $f->begin;
+    my $ipt = '/sbin/iptables';
+    $f->rule( 1, "$ipt -A INPUT -p tcp --dport 7000 $NEW -m recent --set --name PK_22_S1" );
+    $f->rule( 1, "$ipt -A INPUT -p tcp --dport 7000 $NEW -j DROP" );
+    foreach my $step ( 2, 3 )
+    {
+        my $p = $step - 1;
+        $f->rule( 1, "$ipt -N PK_22_S${step}_IN" );
+        $f->rule( 1, "$ipt -A PK_22_S${step}_IN -m recent --name PK_22_S$p --remove" );
+        $f->rule( 1, "$ipt -A PK_22_S${step}_IN -m recent --name PK_22_S$step --set" );
+        $f->rule( 1, "$ipt -A PK_22_S${step}_IN -j DROP" );
+        $f->rule( 1, "$ipt -A INPUT -p tcp --dport " . ( 6000 + 1000 * $step ) . " $NEW -m recent --rcheck --seconds 20 --name PK_22_S$p -j PK_22_S${step}_IN" );
+    }
+    $f->rule( 1, "$ipt -A INPUT -p tcp --dport 22 $NEW -m recent --rcheck --seconds 20 --name PK_22_S3 -j ACCEPT" );
+
+    my $t = $f->render;
+    my @lists = $t =~ /^\tset (recent_\w+) \{\n\t\ttype ipv4_addr\n\t\tsize 65535\n\t\tflags dynamic,timeout\n\t\ttimeout 20s\n\t\}$/mg;
+    is_deeply( [ sort @lists ], [ qw( recent_PK_22_S1 recent_PK_22_S2 recent_PK_22_S3 ) ], 'three lists, each with the 20 s timeout of its checks (S3 is only checked at the end)' );
+    cmp_ok( index( $t, 'set recent_PK_22_S1 {' ), '<', index( $t, 'chain INPUT {' ), 'declared before the chains' );
+    like( $t, qr/chain PK_22_S2_IN \{\n\t\tip saddr \@recent_PK_22_S1 delete \@recent_PK_22_S1 \{ ip saddr \} counter[^\n]*\n\t\tupdate \@recent_PK_22_S2 \{ ip saddr \} counter[^\n]*\n\t\tcounter drop/, 'step 2: remove the previous knock, record this one, drop' );
+    is_deeply( [ $f->commit ], [], 'commit' );
+    is( scalar @{ $calls }, 1, 'one nft call' );
+};
+
+subtest 'recent › batch: a list must have one timeout, and one at all' => sub
+{
+    my ( $f ) = nft();
+    $f->begin;
+    $f->rule( 1, '/sbin/iptables -N X' );
+    $f->rule( 1, '/sbin/iptables -A X -m recent --rcheck --seconds 20 --name a -j DROP' );
+    my @e = $f->rule( 1, '/sbin/iptables -A X -m recent --rcheck --seconds 30 --name a -j DROP' );
+    like( $e[0], qr/^nft: recent list \[a\] is used with different --seconds \(20 and 30\)/, 'two timeouts for one list are refused when the second rule arrives' );
+
+    my ( $g ) = nft();
+    $g->begin;
+    $g->rule( 1, '/sbin/iptables -N X' );
+    $g->rule( 1, '/sbin/iptables -A X -m recent --set --name only_set' );
+    my @c = $g->commit;
+    like( $c[0], qr/^nft: recent list \[only_set\] is never checked with --seconds/, 'a list that nothing ever checks has no timeout and cannot be created' );
+};
+
+subtest 'recent › batch: PORTFLOOD sequence in both families' => sub
+{
+    my ( $f ) = nft( { IPV6 => 1 } );
+    $f->begin;
+    foreach my $bin ( '/sbin/iptables', '/sbin/ip6tables' )
+    {
+        $f->rule( 1, "$bin -N PORTFLOOD" );
+        $f->rule( 1, "$bin -A INPUT ! -i lo -p tcp --dport 22 $NEW -m recent --set --name 22" );
+        $f->rule( 1, "$bin -A INPUT ! -i lo -p tcp --dport 22 $NEW -m recent --update --seconds 300 --hitcount 5 --name 22 -j PORTFLOOD" );
+        $f->rule( 1, "$bin -A PORTFLOOD -j DROP" );
+    }
+    my $t = $f->render;
+    my ( $v4, $v6 ) = split /^add table ip6 csf$/m, $t;
+    like( $v4, qr/set rhits_22 \{\n\t\ttype ipv4_addr\n\t\tsize 65535\n\t\tflags dynamic,timeout\n\t\ttimeout 300s/, 'v4 bucket set' );
+    like( $v6, qr/set rhits_22 \{\n\t\ttype ipv6_addr\n/, 'v6 bucket set is ipv6_addr' );
+    like( $v4, qr/add \@rhits_22 \{ ip saddr limit rate over 60\/hour burst 4 packets \} counter jump PORTFLOOD/, 'v4 rule' );
+    like( $v6, qr/add \@rhits_22 \{ ip6 saddr limit rate over 60\/hour burst 4 packets \} counter jump PORTFLOOD/, 'v6 rule' );
+    is_deeply( [ $f->commit ], [], 'commit' );
+};
+
+subtest 'recent › live: the list is created with its timeout in the same transaction' => sub
+{
+    my ( $f, $calls ) = nft( { IPV6 => 1 } );
+    is_deeply( [ $f->rule( 1, '/sbin/iptables -A INPUT -p tcp --dport 8000 -m recent --rcheck --seconds 20 --name PK_22_S1 -j ACCEPT' ) ], [], 'ok' );
+    like( $calls->[0]{stdin}, qr/^add set ip csf recent_PK_22_S1 \{ type ipv4_addr; size 65535; flags dynamic,timeout; timeout 20s; \}\nadd rule ip csf INPUT tcp dport 8000 ip saddr \@recent_PK_22_S1 counter accept comment "c:[0-9a-f]{10}"\n$/, 'add set with timeout, then the rule' );
+
+    my @e = $f->rule( 1, '/sbin/iptables -A INPUT -m recent --set --name later' );
+    like( $e[0], qr/^nft: recent list \[later\] needs --seconds to be created/, '--set alone cannot create a list live (no timeout known)' );
+
+    $f->rule( 1, '/sbin/ip6tables -A INPUT -m recent --update --seconds 300 --hitcount 5 --name 22 -j DROP' );
+    like( $calls->[-1]{stdin}, qr/^add set ip6 csf recent_22 \{[^\n]*\}\nadd set ip6 csf rhits_22 \{ type ipv6_addr; size 65535; flags dynamic,timeout; timeout 300s; \}\nadd rule ip6 csf INPUT /, 'v6 hit meter live' );
+};
+
+subtest 'helper › -j CT --helper and -m helper' => sub
+{
+    my ( $f, $calls ) = nft( { IPV6 => 1 } );
+
+    my ( $txt, $dyn, $sets ) = tr_dyn( $f, '/sbin/iptables -t raw -A PREROUTING -p tcp --dport 21 -j CT --helper ftp' );
+    is( $txt, 'tcp dport 21 counter ct helper set "csf_ftp"', 'assigns the helper (a statement: the rule keeps going, like the CT target)' );
+    is_deeply( $dyn, [ { name => 'csf_ftp', kind => 'helper', type => 'ftp', proto => 'tcp' } ], 'needs the helper object' );
+    is_deeply( $sets, [ 'csf_ftp' ], 'and refers to it' );
+
+    is( ( tr_dyn( $f, '/sbin/iptables -A INPUT -m state --state RELATED -m helper --helper ftp -j ACCEPT' ) )[0], 'ct state related ct helper "ftp" counter accept', 'match on the helper name' );
+    is( ( tr_dyn( $f, '/sbin/iptables -A INPUT -m helper ! --helper ftp -j DROP' ) )[0], 'ct helper != "ftp" counter drop', 'negated match' );
+
+    $f->begin;
+    $f->rule( 1, '/sbin/iptables -t raw -A PREROUTING -p tcp --dport 21 -j CT --helper ftp' );
+    $f->rule( 1, '/sbin/iptables -t raw -A OUTPUT -p tcp --dport 21 -j CT --helper ftp' );
+    $f->rule( 1, '/sbin/ip6tables -t raw -A PREROUTING -p tcp --dport 21 -j CT --helper ftp' );
+    $f->rule( 1, '/sbin/iptables -A INPUT -m state --state RELATED -m helper --helper ftp -j ACCEPT' );
+    my $t = $f->render;
+    my ( $v4, $v6 ) = split /^add table ip6 csf$/m, $t;
+    is( scalar( () = $v4 =~ /^\tct helper csf_ftp \{/mg ), 1, 'one helper object per table, however many rules use it' );
+    like( $v4, qr/\tct helper csf_ftp \{\n\t\ttype "ftp" protocol tcp\n\t\tl3proto ip\n\t\}/, 'declared as a ct helper object' );
+    like( $v6, qr/\tct helper csf_ftp \{\n\t\ttype "ftp" protocol tcp\n\t\tl3proto ip6\n\t\}/, 'v6 uses l3proto ip6' );
+    cmp_ok( index( $v4, 'ct helper csf_ftp {' ), '<', index( $v4, 'chain ' ), 'before the chains' );
+    like( $v4, qr/chain CT_PREROUTING \{\n\t\ttype filter hook prerouting priority -199;\n\t\ttcp dport 21 counter ct helper set "csf_ftp"/, 'assigned in a chain AFTER the conntrack hook (-199), not at raw priority' );
+    like( $v4, qr/chain CT_OUTPUT \{\n\t\ttype filter hook output priority -199;/, 'and the same for locally generated traffic' );
+    unlike( $v4, qr/RAW_PREROUTING|RAW_OUTPUT/, 'no raw chain is declared for it (raw base chains only appear when something needs them)' );
+
+    my ( $g, $c2 ) = nft();
+    $g->rule( 1, '/sbin/iptables -t raw -A PREROUTING -p tcp --dport 21 -j CT --helper ftp' );
+    like( $c2->[0]{stdin}, qr/^add chain ip csf CT_PREROUTING \{ type filter hook prerouting priority -199; \}\nadd ct helper ip csf csf_ftp \{ type "ftp" protocol tcp; l3proto ip; \}\nadd rule ip csf CT_PREROUTING tcp dport 21 counter ct helper set "csf_ftp" comment "c:[0-9a-f]{10}"\n$/, 'live: base chain, object, rule in one transaction' );
+};
+
+subtest 'helper › CT rules go after conntrack, TRACE stays early, and both can be removed' => sub
+{
+    my ( $f ) = nft();
+    my $ct = $f->translate( '/sbin/iptables -t raw -A PREROUTING -p tcp --dport 21 -j CT --helper ftp' );
+    is( $ct->{nftchain}, 'CT_PREROUTING', 'CT helper rule: chain after conntrack' );
+    is( $ct->{table}, 'ct', 'in the ct pseudo table' );
+    my $tr = $f->translate( '/sbin/iptables -t raw -A PREROUTING -p tcp --syn --source 1.2.3.4 -j TRACE' );
+    is( $tr->{nftchain}, 'RAW_PREROUTING', 'TRACE: still the early raw chain, so the whole path is traced' );
+    my $other = $f->translate( '/sbin/iptables -t raw -A PREROUTING -p tcp --dport 80 -j ACCEPT' );
+    is( $other->{nftchain}, 'RAW_PREROUTING', 'other raw rules stay raw' );
+
+    # -D finds the rule by its tag in the ct chain
+    my $d = $f->translate( '/sbin/iptables -t raw -D PREROUTING -p tcp --dport 21 -j CT --helper ftp' );
+    is( $d->{nftchain}, 'CT_PREROUTING', 'delete looks in the ct chain' );
+    is( $d->{key}, $ct->{key}, 'with the same tag' );
+
+    # flushing the raw table clears the ct chains as well
+    my ( $g ) = nft();
+    $g->begin;
+    $g->rule( 1, '/sbin/iptables -t raw -A PREROUTING -p tcp --dport 21 -j CT --helper ftp' );
+    $g->rule( 1, '/sbin/iptables -t raw -A PREROUTING -p tcp --dport 80 -j ACCEPT' );
+    $g->rule( 1, '/sbin/iptables -t raw -F' );
+    unlike( $g->render, qr/ct helper set|dport 80/, 'iptables -t raw -F empties both' );
+};
+
+subtest 'state › recent lists and hit buckets are flow state: not saved, not searched' => sub
+{
+    ok( ConfigServer::Firewall::NFT::_is_dynamic_name( $_ ), "$_ is flow state" ) for qw( connlimit_0d3c564a recent_PK_22_S1 recent_22 rhits_22 );
+    ok( !ConfigServer::Firewall::NFT::_is_dynamic_name( $_ ), "$_ is configuration" ) for qw( chain_DENY cc_us bl_x MESSENGER csf_ftp );
+
+    my @listing =
+    (
+        'table ip csf {',
+        "\tct helper csf_ftp {", "\t\ttype \"ftp\" protocol tcp", "\t\tl3proto ip", "\t}",
+        "\tset chain_DENY {", "\t\ttype ipv4_addr", "\t\tflags interval", "\t\telements = { 1.2.3.4 }", "\t}",
+        "\tset recent_PK_22_S1 {", "\t\ttype ipv4_addr", "\t\tsize 65535", "\t\tflags dynamic,timeout", "\t\ttimeout 20s",
+        "\t\telements = { 5.6.7.8 expires 12s }", "\t}",
+        "\tset rhits_22 {", "\t\ttype ipv4_addr", "\t\tflags dynamic,timeout", "\t\ttimeout 5m",
+        "\t\telements = { 9.9.9.9 expires 4m limit rate over 60/hour burst 4 packets,", "\t\t\t     8.8.8.8 expires 1m limit rate over 60/hour burst 4 packets }", "\t}",
+        "\tchain INPUT {", "\t\tip saddr \@recent_PK_22_S1 counter accept", "\t}",
+        '}',
+    );
+    my ( $f ) = nft( {}, [ [ @listing ], 0 ] );
+    my $txt = join "\n", $f->save( 4 );
+    like( $txt, qr/elements = \{ 1\.2\.3\.4 \}/, 'address sets keep their elements' );
+    unlike( $txt, qr/5\.6\.7\.8|9\.9\.9\.9|8\.8\.8\.8|expires/, 'recent list and bucket contents are gone (single-line and multi-line)' );
+    like( $txt, qr/set recent_PK_22_S1 \{\n\t\ttype ipv4_addr\n\t\tsize 65535\n\t\tflags dynamic,timeout\n\t\ttimeout 20s\n\t\}/, 'the list declaration (with its timeout) stays' );
+    like( $txt, qr/ct helper csf_ftp \{\n\t\ttype "ftp" protocol tcp\n\t\tl3proto ip\n\t\}/, 'so does the helper object' );
+
+    my ( $g, $calls ) = nft( {}, [ [ @listing ], 0 ], [ [], 0 ] );
+    is_deeply( [ $g->set_find( '1.2.3.4' ) ], [ 'chain_DENY' ], 'csf -g finds the address list' );
+    is( scalar( grep { $_->{argv}[1] eq 'get' } @{ $calls } ), 1, 'and asked the kernel about no flow-state set' );
+};
+
+# #
+#   csf --trace
+# #
+
+subtest 'trace › add and remove are the same rule, and remove finds it by its tag' => sub
+{
+    my ( $f ) = nft( { IPV6 => 1 } );
+    my $add = $f->translate( '/sbin/iptables -t raw -I PREROUTING -p tcp --syn --source 192.0.2.5 -j TRACE' );
+    my $del = $f->translate( '/sbin/iptables -t raw -D PREROUTING -p tcp --syn --source 192.0.2.5 -j TRACE' );
+    is( $add->{text}, 'tcp flags & (syn|rst|ack|fin) == (syn) ip saddr 192.0.2.5 counter meta nftrace set 1', 'TRACE is nftrace' );
+    is( $add->{key}, $del->{key}, 'add and remove have the same tag' );
+    is( $add->{nftchain}, 'RAW_PREROUTING', 'in the raw-priority chain' );
+
+    my @listing = ( 'table ip csf {', "\tchain RAW_PREROUTING {", "\t\ttype filter hook prerouting priority -300; policy accept;",
+                    "\t\ttcp flags & (syn|rst|ack|fin) == syn ip saddr 192.0.2.5 counter packets 0 bytes 0 meta nftrace set 1 comment \"c:$add->{key}\" # handle 8", "\t}", '}' );
+    my ( $g, $calls ) = nft( {}, [ \@listing, 0 ], [ [], 0 ] );
+    is_deeply( [ $g->rule( 1, '/sbin/iptables -t raw -D PREROUTING -p tcp --syn --source 192.0.2.5 -j TRACE' ) ], [], 'remove ok' );
+    is( $calls->[1]{stdin}, "delete rule ip csf RAW_PREROUTING handle 8\n", 'deletes that handle' );
+
+    my ( $h, $c2 ) = nft( { IPV6 => 1 } );
+    $h->rule( 1, '/sbin/ip6tables -t raw -I PREROUTING -p tcp --syn --source 2001:db8::5 -j TRACE' );
+    like( $c2->[0]{stdin}, qr/^add chain ip6 csf RAW_PREROUTING \{ type filter hook prerouting priority -300; \}\ninsert rule ip6 csf RAW_PREROUTING tcp flags .* ip6 saddr 2001:db8::5 counter meta nftrace set 1 comment/, 'v6: base chain created in the same transaction' );
 };
 
 # #

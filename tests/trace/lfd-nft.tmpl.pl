@@ -26,7 +26,7 @@ my ($I, $I6) = ('/sbin/iptables', '/sbin/ip6tables');
 &iptablescmd(__LINE__, "$I --wait -I DENYIN -s 1.2.3.4 -j DROP");
 &iptablescmd(__LINE__, [$I, '--wait', '-A', 'PORTFLOOD', '-j', 'LOG', '--log-prefix', 'Firewall: *Port Flood* ']);
 &iptablescmd(__LINE__, "$I6 --wait -D DENYIN -s 2001:db8::1 -j DROP");
-&iptablescmd(__LINE__, "$I --wait -A X -m recent --set --name s -j DROP");
+&iptablescmd(__LINE__, "$I --wait -A X -m recent --set --rdest -j DROP");
 &iptablescmd(__LINE__, "$I --wait -A X -m set --match-set s src -j DROP");
 # sets: what lfd does for blocklists / country lists (build a new set, swap it in) and for single ips
 &ipsetcreate('chain_DENY'); &ipsetcreate('bl_6_X');
