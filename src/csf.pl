@@ -855,6 +855,16 @@ sub process_input
 
 sub dostatus
 {
+	# nftables: csf owns one table per family, with the raw/mangle/nat chains in it
+	if ( $fw->name ne 'iptables' )
+	{
+		print "nftables table ip csf\n";
+		print "=====================\n";
+		print "(chains RAW_*, MANGLE_*, NAT_* and CT_* belong to the iptables raw, mangle, nat tables and the ftp helper)\n\n";
+		&syscommand(__LINE__, 1, "$config{IPTABLES} $config{IPTABLESWAIT} -v -L -n --line-numbers");
+		return;
+	}
+
 	print "iptables filter table\n";
 	print "=====================\n";
 	&syscommand(__LINE__, 1, "$config{IPTABLES} $config{IPTABLESWAIT} -v -L -n --line-numbers");
@@ -892,7 +902,14 @@ sub dostatus
 
 sub dostatus6
 {
-	if ($config{IPV6})
+	if ($config{IPV6} and $fw->name ne 'iptables')
+	{
+		print "nftables table ip6 csf\n";
+		print "======================\n";
+		print "(chains RAW_*, MANGLE_*, NAT_* and CT_* belong to the ip6tables raw, mangle, nat tables and the ftp helper)\n\n";
+		&syscommand(__LINE__, 1, "$config{IP6TABLES} $config{IPTABLESWAIT} -v -L -n --line-numbers");
+	}
+	elsif ($config{IPV6})
 	{
 		print "ip6tables filter table\n";
 		print "======================\n";
@@ -1043,7 +1060,7 @@ sub doinitup
 					unlink "/var/lib/csf/csf.4.ipsets";
 				}
 			}
-			print "(restoring iptables) ";
+			print "(restoring " . $fw->label . ") ";
 
 			open (my $IN, "<", "/var/lib/csf/csf.4.saved");
 			flock ($IN, LOCK_SH);
@@ -1060,7 +1077,7 @@ sub doinitup
 		}
 		if ($config{IPV6}) {
 			if (-e "/var/lib/csf/csf.6.saved") {
-				print "(restoring ip6tables) ";
+				print "(restoring " . ( $fw->name eq "iptables" ? "ip6tables" : "nftables ip6" ) . ") ";
 
 				open (my $IN, "<", "/var/lib/csf/csf.6.saved");
 				flock ($IN, LOCK_SH);
@@ -1090,7 +1107,7 @@ sub doinitdown
 	{
 		if ($fw->can_save(4))
 		{
-			print "(saving iptables) ";
+			print "(saving " . $fw->label . ") ";
 
 			my @results = $fw->save(4);
 			open (my $OUT, ">", "/var/lib/csf/csf.4.saved");
@@ -1112,7 +1129,7 @@ sub doinitdown
 		}
 
 		if ($config{IPV6} and $fw->can_save(6)) {
-			print "(saving ip6tables) ";
+			print "(saving " . ( $fw->name eq "iptables" ? "ip6tables" : "nftables ip6" ) . ") ";
 
 			my @results = $fw->save(6);
 			open (my $OUT, ">", "/var/lib/csf/csf.6.saved");
@@ -1654,6 +1671,7 @@ sub dostart {
 			close( $CONF );
 		}
 
+		&hook_iptables_warning( $pre );
 		log_info( "Initializing ${bluel}csfpre${greym} script ${bluel}${pre}${end}" );
 		&syscommand( __LINE__, "$path ; $pre" );
 	}
@@ -2157,6 +2175,7 @@ sub dostart {
 			close( $CONF );
 		}
 
+		&hook_iptables_warning( $post );
 		log_info( "Initializing ${bluel}csfpost${greym} script ${bluel}${post}${end}" );
 		&syscommand( __LINE__, "$path ; $post" );
 	}
@@ -2317,9 +2336,9 @@ sub doadd
 		if ( $comment eq "" ) {$comment = "Manually allowed: ".iplookup($ip)}
 		print $ALLOW "$ip \# $comment - ".localtime(time)."\n";
 		if ($config{TESTING}) {
-			print "Adding $ip to csf.allow only while in TESTING mode (not iptables ACCEPT)\n";
+			print "Adding $ip to csf.allow only while in TESTING mode (not " . $fw->label . " ACCEPT)\n";
 		} else {
-			print "Adding $ip to csf.allow and iptables ACCEPT...\n";
+			print "Adding $ip to csf.allow and " . $fw->label . " ACCEPT...\n";
 			&linefilter($ip, "allow");
 		}
 	} else {
@@ -2498,9 +2517,9 @@ sub dodeny
 		print $DENY "$ip \# $comment - ".localtime(time)."\n";
 
 		if ($config{TESTING}) {
-			print "Adding $ip to csf.deny only while in TESTING mode (not iptables DROP)\n";
+			print "Adding $ip to csf.deny only while in TESTING mode (not " . $fw->label . " DROP)\n";
 		} else {
-			print "Adding $ip to csf.deny and iptables DROP...\n";
+			print "Adding $ip to csf.deny and " . $fw->label . " DROP...\n";
 			&linefilter($ip, "deny");
 		}
 	} else {
@@ -7538,6 +7557,44 @@ sub backend_guard {
 	exit 1;
 }
 # end backend_guard
+###############################################################################
+# start hook_iptables_warning
+#
+#	csfpre/csfpost are shell scripts run as they are. Under nftables an
+#	iptables/ip6tables/ipset command in them does not reach csf's table:
+#	iptables-nft would create its own separate tables, and ipset may not exist.
+#	Tell the admin which lines need porting instead of letting rules silently
+#	end up somewhere else. Comment lines are ignored.
+sub hook_iptables_warning {
+	my $file = shift;
+	my $base = shift // "/usr/local/include/csf";
+	return if $fw->name eq 'iptables';
+
+	# csfpre.sh / csfpost.sh load every script in pre.d / post.d, so those are part of the hook
+	my @files = ( $file );
+	my $dir   = $file =~ /csfpre\.sh$/ ? "$base/pre.d" : "$base/post.d";
+	push @files, grep { -f $_ } sort glob( "$dir/*" );
+
+	foreach my $f ( @files )
+	{
+		my @hits;
+		my $n = 0;
+		foreach my $line ( slurp( $f ) )
+		{
+			$n++;
+			next if $line =~ /^\s*#/;
+			push @hits, $n if $line =~ /(?:^|[\s;|&(`])(?:\S*\/)?(?:iptables|ip6tables|iptables-restore|ip6tables-restore|ipset)(?:\s|$)/;
+		}
+
+		next unless @hits;
+
+		$warning .= "*WARNING* $f runs iptables/ip6tables/ipset on line" . ( @hits > 1 ? "s" : "" ) . " " . join( ",", @hits )
+		          . ". With FIREWALL_BACKEND = \"nft\" these do not add rules to csf's table; port them to nft (see docs/nftables/05-phase5-ui-cli.md)\n";
+	}
+
+	return;
+}
+# end hook_iptables_warning
 ###############################################################################
 # start iptableslock
 sub iptableslock {

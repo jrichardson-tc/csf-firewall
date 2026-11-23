@@ -380,7 +380,22 @@ sub firewallcheck
 	if (-e "/etc/csf/csf.disable") { $status = 1 }
 	&addline( $status, "csf enabled check","csf is currently disabled and should be enabled otherwise it is not functioning" );
 	
-	if (-x $config{IPTABLES})
+	if (lc( $config{FIREWALL_BACKEND} // "iptables" ) eq "nft")
+	{
+		# csf's nftables rules live in their own table; running means that table exists with its INPUT chain
+		my $nft = $config{NFT} || "/usr/sbin/nft";
+		$status = 1;
+		if (-x $nft)
+		{
+			my ($childin, $childout);
+			my $mypid = open3( $childin, $childout, $childout, $nft, "list", "chain", "ip", "csf", "INPUT" );
+			my @nftstatus = <$childout>;
+			waitpid ($mypid, 0);
+			$status = 0 if $? == 0 and grep { /\bchain INPUT\b/ } @nftstatus;
+		}
+		&addline($status,"csf running check","The nftables table \"csf\" is not loaded. You need to start csf");
+	}
+	elsif (-x $config{IPTABLES})
 	{
 		my ($childin, $childout);
 		my $mypid = open3( $childin, $childout, $childout, "$config{IPTABLES} $config{IPTABLESWAIT} -L INPUT -n" );
@@ -464,7 +479,7 @@ sub firewallcheck
 
 	$status = 0;
 	if (!$config{LF_IPSET} and !$config{VPS} and ($config{CC_DENY} or $config{CC_ALLOW} or $config{CC_ALLOW_FILTER} or $config{CC_ALLOW_PORTS} or $config{CC_DENY_PORTS})) { $status = 1 }
-	&addline($status,"LF_IPSET option check","If support by your OS, you should install ipset and enable LF_IPSET when using Country Code (CC_*) filters");
+	&addline($status,"LF_IPSET option check",(lc( $config{FIREWALL_BACKEND} // "iptables" ) eq "nft") ? "You should enable LF_IPSET when using Country Code (CC_*) filters (nftables sets are built in, ipset is not needed)" : "If support by your OS, you should install ipset and enable LF_IPSET when using Country Code (CC_*) filters");
 
 	unless ($config{DNSONLY} or $config{GENERIC}) {
 		$status = 0;
@@ -964,7 +979,7 @@ sub servercheck
 			$status = 1;
 		}
 		if ($ipv6 eq "::1") {$ipv6 = ""; $status = 0}
-		&addline($status,"Check for IPv6","IPv6 appears to be enabled [<b>$ipv6</b>]. If ip6tables is installed, you should enable the csf IPv6 firewall (IPV6 in csf.conf)");
+		&addline($status,"Check for IPv6","IPv6 appears to be enabled [<b>$ipv6</b>]. If ip6tables (or, with FIREWALL_BACKEND = nft, nftables) is available, you should enable the csf IPv6 firewall (IPV6 in csf.conf)");
 	}
 
 	if ($sysinit eq "init") {

@@ -40,6 +40,10 @@
 #   Add your pre and post scripts in:
 #       /usr/local/include/csf/pre.d/
 #       /usr/local/include/csf/post.d/
+#   
+#   nftables: with FIREWALL_BACKEND = "nft" in csf.conf, iptables/ip6tables/ipset commands in these
+#   scripts do NOT add rules to csf's table. Port them to nft (csf warns about each such line). The
+#   usual recipe is to load your own table from a post.d script:   nft -f /etc/csf/my-rules.nft
 # #
 
 path_csfpred="/usr/local/include/csf/pre.d"

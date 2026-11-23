@@ -15,10 +15,10 @@ OPTIONS
 	      Show this message
 
        -l,  --status
-	      List/Show the IPv4 iptables configuration
+	      List/Show the IPv4 firewall configuration (iptables, or the nftables "ip csf" table)
 
        -l6, --status6
-	      List/Show the IPv6 ip6tables configuration
+	      List/Show the IPv6 firewall configuration (ip6tables, or the nftables "ip6 csf" table)
 
        -s,  --start
 	      Start the firewall rules
@@ -58,7 +58,7 @@ OPTIONS
 	      Remove and unblock all entries in /etc/csf/csf.deny
 
        -g,  --grep ip
-	      Search the iptables and ip6tables rules for a match (e.g. IP, CIDR, Port Number)
+	      Search the iptables/ip6tables rules (or the nftables csf tables) for a match (e.g. IP, CIDR, Port Number)
 
        -i,  --iplookup ip
 	      Lookup IP address geographical information using CC_LOOKUPS setting in /etc/csf/csf.conf
@@ -125,9 +125,7 @@ OPTIONS
 	      Cluster restart csf and lfd
 
        --trace [add|remove] ip
-	      Log SYN packets for an IP across iptables chains. Note, this can create a LOT  of	 logging  information  in  /var/log/messages  so
-	      should  only  be	used for a short period of time. This option requires the iptables TRACE module and access to the raw PREROUTING
-	      chain to function
+	      Trace packets for an IP across the firewall chains. With iptables the SYN packets are logged, which can create a LOT of logging information in /var/log/messages, so only use it for a short period of time; this requires the iptables TRACE module and access to the raw PREROUTING chain. With FIREWALL_BACKEND = nft the packets are traced with nftrace and shown by running: nft monitor trace
 
        -m,  --mail [email]
 	      Display Server Check in HTML or email to [email] if present

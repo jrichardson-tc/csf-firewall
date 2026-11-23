@@ -57,6 +57,7 @@ our @EXPORT_OK   = qw();
 
 umask(0177);
 
+our $fwname = "iptables";
 our ($chart, $ipscidr6, $ipv6reg, $ipv4reg, %config, %ips, $mobile,
 	 $urlget, %FORM, $script, $script_da, $images, $myv);
 
@@ -110,6 +111,7 @@ sub main
 	my $config = ConfigServer::Config->loadconfig();
 	%config = $config->config;
 	$config{THIS_UI} = $thisui;
+	$fwname = ( lc( $config{FIREWALL_BACKEND} // "iptables" ) eq "nft" ) ? "nftables" : "iptables";
 
 	# #
 	#	Get codename
@@ -285,9 +287,14 @@ sub main
 		&resize("top");
 		print "<pre class='comment' style='white-space: pre-wrap; height: 500px; overflow: auto; resize:both; clear:both' id='output'>\n";
 		&printcmd("/usr/sbin/csf","-l");
-		if ($config{IPV6})
+		if ($config{IPV6} and $fwname eq "iptables")
 		{
 			print "\n\nip6tables:\n\n";
+			&printcmd("/usr/sbin/csf","-l6");
+		}
+		elsif ($config{IPV6})
+		{
+			print "\n\n";
 			&printcmd("/usr/sbin/csf","-l6");
 		}
 		print "</pre>\n";
@@ -2459,7 +2466,7 @@ EOD
 
 			print "<div class='pull-right'><button type='button' class='btn btn-primary glyphicon glyphicon-arrow-down' data-tooltip='tooltip' title='Expand All' onClick='\$(\".submenu\").show();'></button>\n";
 			print "<button type='button' class='btn btn-primary glyphicon glyphicon-arrow-up' data-tooltip='tooltip' title='Collapse All' onClick='\$(\".submenu\").hide();'></button></div>\n";
-			print "<h4>Last $config{ST_IPTABLES} iptables logs*, latest:<code>$from</code> oldest:<code>$to</code></h4><br />\n";
+			print "<h4>Last $config{ST_IPTABLES} $fwname logs*, latest:<code>$from</code> oldest:<code>$to</code></h4><br />\n";
 			print "<table class='table table-bordered table-striped'>\n";
 			print "<thead><tr><th>Time</th><th width='50%'>From</th><th>Port</th><th>I/O</th><th width='50%'>To</th><th>Port</th><th>Proto</th></tr></thead>\n";
 
@@ -2515,7 +2522,7 @@ EOD
 				print "<tr style='display:none' class='submenu' id='s$divcnt'><td colspan='7'><span>$log</span></td></tr>\n";
 			}
 			print "</table>\n";
-			print "<div class='bs-callout bs-callout-warning'>* These iptables logs taken from $config{IPTABLES_LOG} will not necessarily show all packets blocked by iptables. For example, ports listed in DROP_NOLOG or the settings for DROP_LOGGING/DROP_IP_LOGGING/DROP_ONLYRES/DROP_PF_LOGGING will affect what is logged. Additionally, there is rate limiting on all iptables log rules to prevent log file flooding</div>\n";
+			print "<div class='bs-callout bs-callout-warning'>* These $fwname logs taken from $config{IPTABLES_LOG} will not necessarily show all packets blocked by $fwname. For example, ports listed in DROP_NOLOG or the settings for DROP_LOGGING/DROP_IP_LOGGING/DROP_ONLYRES/DROP_PF_LOGGING will affect what is logged. Additionally, there is rate limiting on all $fwname log rules to prevent log file flooding</div>\n";
 		}
 		else
 		{
@@ -2656,7 +2663,7 @@ EOD
 	}
 	elsif ( $FORM{action} eq "csftest" )
 	{
-		print "<div><p>Testing iptables...</p>\n<pre class='comment' style='white-space: pre-wrap;'>\n";
+		print "<div><p>Testing $fwname...</p>\n<pre class='comment' style='white-space: pre-wrap;'>\n";
 		&printcmd("/usr/local/csf/bin/csftest.pl");
 		print "</pre>\n<p>...<b>Done</b>.</p></div>\n";
 		print "<div>You should restart csf after having run this test.</div>\n";
@@ -2909,7 +2916,7 @@ EOD
 		{
 			print "<tr><td><button type='button' class='btn btn-default confirmButton' data-query='Are you sure you want to disable LF_SPI?' data-href='$script?action=fixspi' data-toggle='modal' data-target='#confirmmodal'>Disable SPI</button>\n";
 		}
-		print "</td><td style='width:100%'>If you find that ports listed in TCP_IN/UDP_IN are being blocked by iptables (e.g. port 80) as seen in /var/log/messages and users can only connect to the server if entered in csf.allow, then it could be that the kernel (usually on virtual servers) is broken and cannot perform connection tracking. In this case, disabling the Stateful Packet Inspection functionality of csf (LF_SPI) may help\n";
+		print "</td><td style='width:100%'>If you find that ports listed in TCP_IN/UDP_IN are being blocked by $fwname (e.g. port 80) as seen in /var/log/messages and users can only connect to the server if entered in csf.allow, then it could be that the kernel (usually on virtual servers) is broken and cannot perform connection tracking. In this case, disabling the Stateful Packet Inspection functionality of csf (LF_SPI) may help\n";
 
 		if ( $config{LF_SPI} == 0 )
 		{
@@ -3404,9 +3411,9 @@ EOF
 			# Button › Statistics › Iptable Logs
 			print "<tr><td><button name='action' value='viewlogs' type='submit' class='btn btn-default' style='width: 200px;'"
 				. ($config{ST_ENABLE} ? '' : ' disabled="disabled"') 
-				. ">View iptables Log</button></td><td style='width:100%'>"
+				. ">View $fwname Log</button></td><td style='width:100%'>"
 				. ($config{ST_ENABLE} ? '' : "<span class='glyphicon glyphicon-cog' style='font-size:1.3em;' data-tooltip='tooltip' title='Requires ST_ENABLE=\"1\"'></span> ") 
-				. "<span>View the last <code>$config{ST_IPTABLES}</code> iptables log lines</span></td></tr>\n";
+				. "<span>View the last <code>$config{ST_IPTABLES}</code> $fwname log lines</span></td></tr>\n";
 
 			if ( $chart )
 			{
@@ -3515,7 +3522,7 @@ EOF
 
 	  # __ "<tr><td><form action='$script' method='post'><button name='action' value='" . ( $codename eq 'webmin' ? 'settings' : 'conf' ) . "' type='submit' class='btn btn-default' style='width: 200px;'>Firewall Configuration</button></form></td><td style='width:100%'>Edit the configuration file for the csf firewall and lfd</td></tr>\n";
 		__ "<tr><td><form action='$script' method='post'><button name='action' value='profiles' type='submit' class='btn btn-default' style='width: 200px;'>Firewall Profiles</button></form></td><td style='width:100%'>Apply pre-configured csf.conf profiles and backup/restore csf.conf</td></tr>\n";
-		__ "<tr><td><form action='$script' method='post'><button name='action' value='status' type='submit' class='btn btn-default' style='width: 200px;'>View iptables Rules</button></form></td><td style='width:100%'>Display the active iptables rules</td></tr>\n";
+		__ "<tr><td><form action='$script' method='post'><button name='action' value='status' type='submit' class='btn btn-default' style='width: 200px;'>View $fwname Rules</button></form></td><td style='width:100%'>Display the active $fwname rules</td></tr>\n";
 		__ "<tr><td><button onClick='\$(\"#grep\").submit();' class='btn btn-default' style='width: 200px;'>Search for IP</button></td><td style='width:100%'><form action='$script' method='post' id='grep'><input type='submit' class='hide'><input type='hidden' name='action' value='grep'>Search iptables for IP address <input type='text' name='ip' value='' size='18'></form></td></tr>\n";
 		__ "<tr><td><form action='$script' method='post'><button name='action' value='allow' type='submit' class='btn btn-default' style='width: 200px;'>Firewall Allow IPs</button></form></td><td style='width:100%'>Edit csf.allow, the IP address allow file $permallows</td></tr>\n";
 		__ "<tr><td><form action='$script' method='post'><button name='action' value='deny' type='submit' class='btn btn-default' style='width: 200px;'>Firewall Deny IPs</button></form></td><td style='width:100%'>Edit csf.deny, the IP address deny file $permbans</td></tr>\n";
@@ -3678,7 +3685,7 @@ EOF
 
 		__ 			"<table class='table table-bordered table-striped'>\n";
 		__ 				"<thead><tr><th colspan='2'><span>Tools</span></th></tr></thead>";
-		__ 				"<tr><td><form action='$script' method='post'><button name='action' value='csftest' type='submit' class='btn btn-default' style='width: 200px;'>Test iptables</button></form></td><td style='width:100%'>Check that iptables has the required modules to run csf</td></tr>\n";
+		__ 				"<tr><td><form action='$script' method='post'><button name='action' value='csftest' type='submit' class='btn btn-default' style='width: 200px;'>Test $fwname</button></form></td><td style='width:100%'>Check that $fwname has the required modules to run csf</td></tr>\n";
 		__ 			"</table>\n";
 		__ 		"</div> <!-- end id='other' -->\n"; # end TAB id='other'
 
