@@ -169,6 +169,18 @@ all=$(warnrun features 'CONNLIMIT=22;5' 'PORTFLOOD=22;tcp;5;300' 'PORTKNOCKING=2
 if ! printf '%s\n' "$all" | grep -qiE 'is not supported by the nftables backend|\) - disabled'; then ok "CONNLIMIT, PORTFLOOD, PORTKNOCKING and USE_FTPHELPER are no longer switched off"; else bad "a feature is still disabled:"; printf '%s\n' "$all" | grep -iE 'not supported|disabled'; fi
 if [ "$(cat "$WORK/run/nftw_features/exit.txt")" = "exit=0" ]; then ok "all four together start cleanly"; else bad "all four together: $(cat "$WORK/run/nftw_features/exit.txt")"; fi
 
+# Phase 5: user-facing text and the hook warning
+hookrun() { local name=$1 mode=$2; PRE_SH=$'#!/bin/bash\n# iptables in a comment is fine\niptables -V\n' POST_SH=$'#!/bin/bash\nipset list\n/sbin/ip6tables -L\n' "$HERE/run.sh" "$new" "p5_$name" 0 "$mode" -s; sed 's/\x1b\[[0-9;]*m//g' "$WORK/run/p5_$name/stdout.txt"; }
+hn=$(hookrun hook_nft nft); hi=$(hookrun hook_ipt iptables)
+if printf '%s\n' "$hn" | grep -q 'csfpre.sh runs iptables/ip6tables/ipset on line 3\.'; then ok "nft: csfpre line with iptables is reported (the comment line is not)"; else bad "nft: csfpre warning missing/wrong:"; printf '%s\n' "$hn" | grep -i 'runs iptables'; fi
+if printf '%s\n' "$hn" | grep -q 'csfpost.sh runs iptables/ip6tables/ipset on lines 2,3\.'; then ok "nft: csfpost lines 2 and 3 (ipset, absolute-path ip6tables) are reported"; else bad "nft: csfpost warning missing/wrong:"; printf '%s\n' "$hn" | grep -i 'runs iptables'; fi
+if ! printf '%s\n' "$hi" | grep -q 'runs iptables/ip6tables/ipset'; then ok "iptables backend: no hook warning"; else bad "iptables backend printed the nft hook warning"; fi
+if ! printf '%s\n' "$all" | grep -q 'runs iptables/ip6tables/ipset'; then ok "nft: the shipped (comment-only) csfpre/csfpost raise no warning"; else bad "shipped hooks trigger the warning"; fi
+"$HERE/run.sh" "$new" p5_l_nft 0 nft -l;  "$HERE/run.sh" "$new" p5_l6_nft 0 nft -l6; "$HERE/run.sh" "$new" p5_l_ipt 0 iptables -l
+if grep -q '^nftables table ip csf' "$WORK/run/p5_l_nft/stdout.txt" && ! grep -qE '^ip6?tables [a-z]+ table$' "$WORK/run/p5_l_nft/stdout.txt"; then ok "csf -l on nft: one nftables heading, no iptables table headings"; else bad "csf -l on nft headings"; head -5 "$WORK/run/p5_l_nft/stdout.txt"; fi
+if grep -q '^nftables table ip6 csf' "$WORK/run/p5_l6_nft/stdout.txt"; then ok "csf -l6 on nft: ip6 csf heading"; else bad "csf -l6 on nft heading"; fi
+if grep -q '^iptables filter table' "$WORK/run/p5_l_ipt/stdout.txt"; then ok "csf -l on iptables: unchanged heading"; else bad "csf -l on iptables heading changed"; fi
+
 echo "lfd.pl nft path (iptablescmd / syscommand / faststart)"
 bash "$HERE/lfd-compare.sh" --nft "$new" "$GOLD" || fail=1
 

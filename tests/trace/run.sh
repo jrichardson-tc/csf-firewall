@@ -6,6 +6,7 @@
 #   
 #   usage:  run.sh <src-dir> <run-name> <faststart 0|1> <backend none|iptables|nft> [csf args, default -sf]
 #   env:    SEEDVAR=<dir>   bind <dir> as /var/lib/csf (to seed csf.4.saved etc. for --initup)
+#           PRE_SH / POST_SH   contents for /etc/csf/csfpre.sh / csfpost.sh
 #           CONF_SET="K=V K=V" extra csf.conf overrides (values must not contain spaces)
 #           TRACE_WORK=<dir> scratch dir (default: ${TMPDIR:-/tmp}/csf-trace)
 #   output: $TRACE_WORK/run/<run-name>/{tr/trace.txt,stdout.txt,exit.txt,etc/}
@@ -24,6 +25,9 @@ mkdir -p "$WORK/fakebin"; cp "$HERE/fakebin/fake" "$WORK/fakebin/fake"
 for n in iptables ip6tables iptables-save ip6tables-save iptables-restore ip6tables-restore ipset nft; do ln -sf fake "$WORK/fakebin/$n"; done
 
 for f in "$src"/csf.* "$src"/*.txt "$src"/*.sh "$src"/*.pl; do [ -f "$f" ] && cp "$f" "$R/etc/"; done
+# optional user hooks, e.g. PRE_SH=$'#!/bin/bash\niptables -V\n'
+[ -n "${PRE_SH:-}" ]  && printf '%s' "$PRE_SH"  > "$R/etc/csfpre.sh"
+[ -n "${POST_SH:-}" ] && printf '%s' "$POST_SH" > "$R/etc/csfpost.sh"
 conf=$R/etc/csf.conf
 setk() { sed -i "s#^$1 = \".*\"#$1 = \"$2\"#" "$conf"; }
 setk TESTING 0; setk FASTSTART "$fast"; setk LF_IPSET 1; setk IPV6 1; setk LFDSTART 0
