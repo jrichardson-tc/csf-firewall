@@ -10926,7 +10926,9 @@ sub syscommand
 		waitpid ($cmdpid, 0);
 		if ($output[0] =~ /# Warning: iptables-legacy tables present/) {shift @output}
 		if ($output[0] =~ /^deny failed\:/) {logfile("*Error*: csf output: $output[0]")}
-		if ($output[0] =~ /^Error\:/) {logfile("*Error*: csf output: $output[0]")}
+		# the nft "is csf loaded" probe prints "Error: No such file or directory" when csf's table is absent, which is
+		# an answer (csfcheck then restarts csf), not a csf error
+		if ($output[0] =~ /^Error\:/ and $cmdline ne $fw->loaded_cmd) {logfile("*Error*: csf output: $output[0]")}
 	}
 	return @output;
 }

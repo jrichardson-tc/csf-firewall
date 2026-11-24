@@ -1,9 +1,8 @@
 # nftables backend — Phase 6 (local part): installer, service, cPanel coexistence, switching
 
-Status: **local part complete.** Everything below is tested without touching a real server (trace sandbox with
-fake tools, unit tests, a temp-dir installer test). **Nothing in this document has been run as a real install or a
-real backend switch on a host yet.** That is the second half of Phase 6 and needs an explicit go-ahead, see
-"Real install: what is left".
+Status: **complete, verified on the AlmaLinux 10.3 + cPanel test box** (see "Verified on the Alma box" below). The
+first part was tested without a real server (trace sandbox with fake tools, unit tests, a temp-dir installer test);
+the install, the iptables to nft switch and the checks around it were then run for real.
 
 ## What changed
 
@@ -38,8 +37,16 @@ on the test box (cPanel on AlmaLinux 10.3):
 So on the nft backend both warnings are gone and `SMTP_BLOCK` is optional. They stay for the iptables backend,
 where the clash is real (checked with a control in `compare.sh`).
 
-Not verified: csf's real ruleset loaded next to `cpanel_smtp_restrict`, and toggling the option in WHM while csf is
-running.
+**One interaction to know about (found on the test box):** cPanel's redirect only changes the destination. A packet
+from a non-root user to an outside port 25 is redirected to 127.0.0.1, but when it reaches csf's `OUTPUT` hook it
+still has the public source address and the original output interface (`OUT=eth0 DST=127.0.0.1` in the csf log).
+csf's `SMTP_BLOCK` rules (uid on a non-loopback interface, port 25) therefore reject it, so with `SMTP_BLOCK = "1"`
+the user gets "connection refused" instead of being handed to the local MTA. With `SMTP_BLOCK = "0"` the redirect
+works with csf loaded, and exim answers. `SMTP_BLOCK = "1"` is the traditional csf behaviour (refuse), so this is a
+choice of which of the two you want, not a fault; it is documented here because the "both can be active" statement
+above is true but the two do overlap.
+
+Not verified: toggling the option in WHM while csf is running.
 
 ## Switching an existing install
 
@@ -76,8 +83,9 @@ Rollback at any point: set `FIREWALL_BACKEND = "iptables"`, `csf -sf`, `csf --sw
 
 If `nftables.service` is enabled, boot is fine (csf starts after it). `systemctl stop nftables` or
 `systemctl reload nftables` runs `nft flush ruleset`, which removes csf's table, cPanel's, and every other table.
-lfd notices and runs `csf -sf` on its next check (the same mechanism as for a flushed iptables firewall) and csf
-prints the warning above at every start. Use `systemctl restart csf` for csf changes.
+lfd notices and runs `csf -sf` on its next check (the same mechanism as for a flushed iptables firewall; the check
+runs every 300 seconds, so the host is unprotected for up to five minutes) and csf prints the warning above at every
+start. Use `systemctl restart csf` for csf changes.
 
 ## Checks
 
@@ -91,17 +99,50 @@ prints the warning above at every start. Use `systemctl restart csf` for csf cha
 - Mutation checks: removing the upgrade guard fails the upgrade case; removing the "configured backend must be
   loaded" guard fails both refusal checks.
 
+## Verified on the Alma box (2026-11-24)
+
+Test box: AlmaLinux 10.3, cPanel, kernel 6.12, nft 1.1.5, with the stock CSF 15.00 that was there before.
+
+1. **Uninstall and install.** The stock CSF was a tarball install (no RPM owns `/usr/sbin/csf`), so it was removed
+   with its own `/etc/csf/uninstall.sh`, after a backup of its directories and of the iptables, ip6tables, ipset and
+   nft state. This branch was then installed with `sh install.sh` (backend `iptables`). A clean install writes
+   default config, so the old `csf.conf` and the user entries of `csf.allow`, `csf.deny` and the ignore files were
+   merged back in, with the settings that are new in this version taken from the fresh defaults.
+2. **iptables backend** started cleanly with the real config (`LF_IPSET`, `SMTP_BLOCK`, IPv6, `CONNLIMIT`): INPUT
+   policy DROP, four ipsets, a fresh SSH login worked.
+3. **Dry run.** `FIREWALL_BACKEND = "nft"` with `NFT` pointing at `extras/scripts/nft-dryrun.sh`: `csf -r` produced a
+   597-line ruleset (`ip csf` and `ip6 csf`, 15 chains each) and the kernel's `nft -c` accepted it. Nothing was
+   applied.
+4. **Overlap.** `csf -sf` on nft with the iptables rules still loaded: 375 iptables rules and both nft tables active,
+   a fresh SSH login, WHM (2087) and Apache (80) still answered, the nft counters showed real packets passing the
+   new rules.
+5. **`csf --switch-flush`.** iptables and ip6tables back to three ACCEPT policies and nothing else, no ipsets left,
+   nft tables and `cpanel_smtp_restrict` untouched, a fresh SSH login worked afterwards.
+6. **`TESTING = "0"`, `csf -r`, lfd started.** lfd came up active with a clean startup log. The `TESTING` cron job
+   (it lives in `/etc/crontab`, not in `/etc/cron.d`) is removed by `csf -r`. Note that lfd refuses to run while
+   `TESTING` is enabled.
+7. **Operations on the real kernel:** `csf -d`, `-a`, `-td`, `-g`, `-dr`, `-ar`, `-tr` (entries appear in and
+   disappear from the nft sets and chains), `csf -l` and `-l6` headings, and `csftest.pl`: all 14 probes OK.
+8. **Server Check** (run with cPanel's perl against the live ruleset): no firewall failures. "csf running",
+   "TESTING mode", "SMTP Restrictions" and the ipset/ip6tables advice are absent; what remains is unrelated
+   hardening advice. (Run it with `report(0)`: `report(1)` lists the passing checks too.)
+9. **Flush recovery.** Both csf tables were deleted, as `systemctl reload nftables` would: lfd noticed on its next
+   check, 300 seconds after its previous one, logged `nftables appears to have been flushed - running *csf
+   startup*...` and both tables were back. This showed one wart, fixed in `src/lfd.pl`: lfd's "is csf loaded"
+   probe (`nft list chain ip csf LOCALINPUT`) prints `Error: No such file or directory` when the table is absent,
+   and lfd's generic `syscommand` logged every output starting with `Error:` as `*Error*: csf output: ...`. The
+   probe's output is an answer, not an error, so that one command is now exempt. Re-tested: the log shows only the
+   two expected lines.
+10. **cPanel SMTP Restrictions next to csf** (`cpanel_smtp_restrict` loaded, see the interaction above): loopback
+    SMTP works, and the redirect works with csf loaded when `SMTP_BLOCK = "0"`. With csf's tables absent as a
+    control it also works.
+
 ## Not verified
 
-- A real install through any of the installers (only `global.sh` logic and the call sites are tested).
-- A real backend switch, including the "both rulesets are active for a moment" step.
-- `csf --switch-flush` on a kernel (the flush commands are the unchanged iptables ones, compared by trace).
-- csf's real ruleset next to `cpanel_smtp_restrict`; `nftables.service` actually flushing and lfd restoring.
-- That `nf_conntrack_ftp` is loaded by `modprobe` before the helper rule on a host where it was not already loaded.
-
-## Real install: what is left
-
-Installing on the test box over the stock CSF 15.00 (imaged by you before). It would be done in this order, each
-step with your approval: install this version keeping `iptables`; run the existing checks; then the procedure above
-with `TESTING = "1"`; then Server Check, the web UI in a browser and `csftest.pl` from the UI against the real
-ruleset.
+- The installers other than cPanel's (only `global.sh` logic and the call sites are tested), and a fresh install
+  with `CSF_BACKEND=nft` (the box was installed with `iptables` and switched, which is the upgrade path).
+- The web UI in a browser (`UI = "0"` on the box; the strings are plain interpolations and Server Check and
+  `csftest.pl` were run through the same code).
+- `systemctl reload nftables` itself: the table deletion that it amounts to was tested, not the service.
+- `nf_conntrack_ftp` autoload (`USE_FTPHELPER` is off on the box).
+- Toggling WHM's SMTP Restrictions while csf runs.
