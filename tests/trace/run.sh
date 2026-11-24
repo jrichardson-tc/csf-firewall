@@ -6,6 +6,8 @@
 #   
 #   usage:  run.sh <src-dir> <run-name> <faststart 0|1> <backend none|iptables|nft> [csf args, default -sf]
 #   env:    SEEDVAR=<dir>   bind <dir> as /var/lib/csf (to seed csf.4.saved etc. for --initup)
+#           FAKE_ACTIVE / FAKE_ENABLED  units the fake systemctl reports as active / enabled, e.g. "nftables"
+#           SMTP_TWEAK=1       create /var/cpanel/smtpgidonlytweak (cPanel SMTP Restrictions on)
 #           PRE_SH / POST_SH   contents for /etc/csf/csfpre.sh / csfpost.sh
 #           CONF_SET="K=V K=V" extra csf.conf overrides (values must not contain spaces)
 #           TRACE_WORK=<dir> scratch dir (default: ${TMPDIR:-/tmp}/csf-trace)
@@ -21,7 +23,7 @@ WORK=${TRACE_WORK:-${TMPDIR:-/tmp}/csf-trace}
 R=$WORK/run/$out; rm -rf "$R"; mkdir -p "$R/etc" "$R/tr"
 FB=/usr/local/csf/fakebin
 # fake tools are one script under several names
-mkdir -p "$WORK/fakebin"; cp "$HERE/fakebin/fake" "$WORK/fakebin/fake"
+mkdir -p "$WORK/fakebin"; cp "$HERE/fakebin/fake" "$WORK/fakebin/fake"; cp "$HERE/fakebin/systemctl" "$WORK/fakebin/systemctl"
 for n in iptables ip6tables iptables-save ip6tables-save iptables-restore ip6tables-restore ipset nft; do ln -sf fake "$WORK/fakebin/$n"; done
 
 for f in "$src"/csf.* "$src"/*.txt "$src"/*.sh "$src"/*.pl; do [ -f "$f" ] && cp "$f" "$R/etc/"; done
@@ -32,6 +34,7 @@ conf=$R/etc/csf.conf
 setk() { sed -i "s#^$1 = \".*\"#$1 = \"$2\"#" "$conf"; }
 setk TESTING 0; setk FASTSTART "$fast"; setk LF_IPSET 1; setk IPV6 1; setk LFDSTART 0
 sed -i "s#^NFT = .*#NFT = \"$FB/nft\"#" "$conf"
+setk SYSTEMCTL "$FB/systemctl"
 for k in IPTABLES IPTABLES_SAVE IPTABLES_RESTORE IP6TABLES IP6TABLES_SAVE IP6TABLES_RESTORE IPSET; do
   setk $k "$FB/$(echo $k | tr 'A-Z_' 'a-z-')"
 done
@@ -45,6 +48,7 @@ esac
 printf '1.2.3.4\ntcp|in|d=22|s=9.9.9.9\n2001:db8::1\n' > "$R/etc/csf.allow"
 printf '5.6.7.8\n10.0.0.0/8\n2001:db8::/32\ntcp|in|d=3306|s=6.6.6.6\n' > "$R/etc/csf.deny"
 
+SMTPTWEAK=(); [ -n "${SMTP_TWEAK:-}" ] && SMTPTWEAK=(--dir /var/cpanel --ro-bind /dev/null /var/cpanel/smtpgidonlytweak)   # cPanel "SMTP Restrictions" enabled
 if [ -n "${SEEDVAR:-}" ]; then VARARGS="--bind $SEEDVAR /var/lib/csf"; else VARARGS="--dir /var/lib/csf/lock --dir /var/lib/csf/stats"; fi
 opt=(); for p in /etc/ssl /etc/resolv.conf; do [ -e $p ] && opt+=(--ro-bind $p $p); done
 # shellcheck disable=SC2086
@@ -53,7 +57,7 @@ bwrap --ro-bind / / --dev-bind /dev /dev --proc /proc \
   --tmpfs /etc --ro-bind /etc/alternatives /etc/alternatives --ro-bind /etc/passwd /etc/passwd --ro-bind /etc/group /etc/group \
   --ro-bind /etc/ld.so.cache /etc/ld.so.cache "${opt[@]}" \
   --dir /etc/cron.d --dir /etc/sysconfig --bind "$R/etc" /etc/csf \
-  --tmpfs /var --dir /var/lib/csf --dir /var/log $VARARGS \
+  --tmpfs /var --dir /var/lib/csf --dir /var/log $VARARGS "${SMTPTWEAK[@]}" \
   --tmpfs /usr/local --dir /usr/local/csf/bin \
   --ro-bind "$src" /usr/local/csf/lib --ro-bind "$WORK/fakebin" $FB --bind "$R/tr" /usr/local/csf/out \
   --setenv TRACE /usr/local/csf/out/trace.txt \

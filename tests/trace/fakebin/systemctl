@@ -1,0 +1,9 @@
+#!/bin/bash
+# Fake systemctl for the trace sandbox. Answers is-active / is-enabled from FAKE_ACTIVE / FAKE_ENABLED
+# (space separated unit names, without ".service"); everything else is a successful no-op. Not traced.
+q=$1; unit=${2%.service}
+case $q in
+  is-active)  case " ${FAKE_ACTIVE:-} "  in *" $unit "*) echo active;   exit 0 ;; *) echo inactive; exit 3 ;; esac ;;
+  is-enabled) case " ${FAKE_ENABLED:-} " in *" $unit "*) echo enabled;  exit 0 ;; *) echo disabled; exit 1 ;; esac ;;
+esac
+exit 0

@@ -181,6 +181,41 @@ if grep -q '^nftables table ip csf' "$WORK/run/p5_l_nft/stdout.txt" && ! grep -q
 if grep -q '^nftables table ip6 csf' "$WORK/run/p5_l6_nft/stdout.txt"; then ok "csf -l6 on nft: ip6 csf heading"; else bad "csf -l6 on nft heading"; fi
 if grep -q '^iptables filter table' "$WORK/run/p5_l_ipt/stdout.txt"; then ok "csf -l on iptables: unchanged heading"; else bad "csf -l on iptables heading changed"; fi
 
+# Phase 6: a host that runs nft does not need the iptables family installed; one that runs iptables still does
+NOIPT="IPTABLES=/nonexistent/iptables IP6TABLES=/nonexistent/ip6tables IPTABLES_SAVE=/nonexistent/s IPTABLES_RESTORE=/nonexistent/r IP6TABLES_SAVE=/nonexistent/s6 IP6TABLES_RESTORE=/nonexistent/r6 IPSET=/nonexistent/ipset"
+"$HERE/run.sh" "$new" p6_ref 0 nft -sf
+CONF_SET="$NOIPT" "$HERE/run.sh" "$new" p6_noipt_nft 0 nft -sf
+CONF_SET="$NOIPT" "$HERE/run.sh" "$new" p6_noipt_ipt 0 iptables -sf
+if [ "$(cat "$WORK/run/p6_noipt_nft/exit.txt")" = "exit=0" ] && cmp -s "$WORK/run/p6_ref/tr/trace.txt" "$WORK/run/p6_noipt_nft/tr/trace.txt"; then ok "nft: no iptables/ip6tables/ipset binaries installed, same ruleset loaded"; else bad "nft without iptables binaries: $(cat "$WORK/run/p6_noipt_nft/exit.txt")"; head -3 "$WORK/run/p6_noipt_nft/stdout.txt"; fi
+if [ "$(cat "$WORK/run/p6_noipt_ipt/exit.txt")" != "exit=0" ] && grep -q 'path to iptables is either not set or incorrect' "$WORK/run/p6_noipt_ipt/stdout.txt"; then ok "iptables backend: missing iptables binary is still a hard error (control)"; else bad "control failed: the iptables backend started without iptables"; fi
+CONF_SET="NFT=/nonexistent/nft" "$HERE/run.sh" "$new" p6_nonft 0 nft -sf
+if grep -q 'path to nft is either not set or incorrect' "$WORK/run/p6_nonft/stdout.txt" 2>/dev/null; then ok "nft backend: missing nft binary is reported"; else bad "missing nft binary not reported"; head -3 "$WORK/run/p6_nonft/stdout.txt"; fi
+
+# Phase 6: cPanel "SMTP Restrictions" (cpanel_smtp_restrict) only clashes with a firewall that flushes every table
+SMTP_TWEAK=1 "$HERE/run.sh" "$new" p6_smtp_ipt 0 iptables -s; SMTP_TWEAK=1 "$HERE/run.sh" "$new" p6_smtp_nft 0 nft -s
+if sed 's/\x1b\[[0-9;]*m//g' "$WORK/run/p6_smtp_ipt/stdout.txt" | grep -q 'incompatible with this firewall'; then ok "iptables backend: cPanel SMTP Restrictions still reported as incompatible (control)"; else bad "control failed: no SMTP Restrictions warning on the iptables backend"; fi
+if ! sed 's/\x1b\[[0-9;]*m//g' "$WORK/run/p6_smtp_nft/stdout.txt" | grep -q 'incompatible with this firewall'; then ok "nft backend: no SMTP Restrictions incompatibility warning"; else bad "nft backend still warns that SMTP Restrictions are incompatible"; fi
+
+# Phase 6: nftables.service (its stop/reload run `nft flush ruleset`)
+svc() { local name=$1 mode=$2; shift 2; env "$@" "$HERE/run.sh" "$new" "p6_svc_$name" 0 "$mode" -s; sed 's/\x1b\[[0-9;]*m//g' "$WORK/run/p6_svc_$name/stdout.txt"; }
+if svc nft_en nft FAKE_ENABLED=nftables | grep -q 'nftables.service is enabled.*flush ruleset'; then ok "nft: enabled nftables.service is reported"; else bad "nft: enabled nftables.service not reported"; fi
+if svc nft_act nft FAKE_ACTIVE=nftables | grep -q 'nftables.service is active'; then ok "nft: active (not enabled) nftables.service is reported"; else bad "nft: active nftables.service not reported"; fi
+if ! svc nft_off nft FAKE_ENABLED=other | grep -q 'nftables.service'; then ok "nft: no warning when nftables.service is neither enabled nor active"; else bad "nft: spurious nftables.service warning"; fi
+if ! svc ipt_en iptables FAKE_ENABLED=nftables FAKE_ACTIVE=nftables | grep -q 'nftables.service'; then ok "iptables backend: nftables.service is not mentioned"; else bad "iptables backend printed the nftables.service warning"; fi
+
+# Phase 6: csf --switch-flush removes the rules of the backend that is NOT configured (gap-free backend switch)
+"$HERE/run.sh" "$new" p6_sw_nft 0 nft --switch-flush; "$HERE/run.sh" "$new" p6_f_ipt 0 iptables -f
+flushseq() { grep -E '^CMD (iptables|ip6tables|ipset)' "$1" | grep -vE -- '--version| -L |\[-L\]|TESTDENY|-nv'; }
+flushseq "$WORK/run/p6_sw_nft/tr/trace.txt" > "$WORK/sw_a.txt"; n=$(wc -l < "$WORK/sw_a.txt")
+flushseq "$WORK/run/p6_f_ipt/tr/trace.txt" | tail -n "$n" > "$WORK/sw_b.txt"
+if [ "$n" -gt 20 ] && cmp -s "$WORK/sw_a.txt" "$WORK/sw_b.txt"; then ok "nft configured: --switch-flush runs the same $n iptables/ip6tables/ipset flush commands as csf -f on the iptables backend"; else bad "--switch-flush differs from csf -f ($n commands)"; diff "$WORK/sw_a.txt" "$WORK/sw_b.txt" | head -6; fi
+FAKE_NFT_EMPTY=1 "$HERE/run.sh" "$new" p6_sw_refuse 0 nft --switch-flush
+if [ "$(cat "$WORK/run/p6_sw_refuse/exit.txt")" = "exit=1" ] && grep -q 'rules are not loaded' "$WORK/run/p6_sw_refuse/stdout.txt" && ! grep -qE -- '--flush|--delete-chain' "$WORK/run/p6_sw_refuse/tr/trace.txt"; then ok "nft configured but not loaded: --switch-flush refuses and removes nothing"; else bad "--switch-flush did not refuse (nft not loaded)"; fi
+"$HERE/run.sh" "$new" p6_sw_ipt 0 iptables --switch-flush
+if grep -q 'nftables rules removed' "$WORK/run/p6_sw_ipt/stdout.txt" && [ "$(grep -c 'STDIN-BEGIN nft' "$WORK/run/p6_sw_ipt/tr/trace.txt")" -ge 1 ] && grep -q 'delete table ip csf' "$WORK/run/p6_sw_ipt/tr/trace.txt" && ! grep -qE -- '--flush|--delete-chain' "$WORK/run/p6_sw_ipt/tr/trace.txt"; then ok "iptables configured: --switch-flush deletes the nft csf tables and flushes no iptables"; else bad "--switch-flush (iptables configured) did the wrong thing"; grep -E 'STDIN|delete' "$WORK/run/p6_sw_ipt/tr/trace.txt" | head -5; fi
+FAKE_IPT_EMPTY=1 "$HERE/run.sh" "$new" p6_sw_irefuse 0 iptables --switch-flush
+if [ "$(cat "$WORK/run/p6_sw_irefuse/exit.txt")" = "exit=1" ] && ! grep -q 'STDIN-BEGIN nft' "$WORK/run/p6_sw_irefuse/tr/trace.txt"; then ok "iptables configured but not loaded: --switch-flush refuses and removes nothing"; else bad "--switch-flush did not refuse (iptables not loaded)"; fi
+
 echo "lfd.pl nft path (iptablescmd / syscommand / faststart)"
 bash "$HERE/lfd-compare.sh" --nft "$new" "$GOLD" || fail=1
 

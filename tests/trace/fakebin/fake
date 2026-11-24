@@ -12,7 +12,7 @@ case "$name" in
   iptables|ip6tables)
     case "$all" in
       *" --version "*)             echo "$name v1.8.11 (nf_tables)" ;;
-      *" -L LOCALINPUT "*)         echo "Chain LOCALINPUT (1 references)" ;;
+      *" -L LOCALINPUT "*)         [ -z "$FAKE_IPT_EMPTY" ] && echo "Chain LOCALINPUT (1 references)" ;;
       *" -L PREROUTING "*)         echo "Chain PREROUTING (policy ACCEPT)" ;;
       *" -L POSTROUTING "*)        echo "Chain POSTROUTING (policy ACCEPT)" ;;
       *" -L OUTPUT "*)             echo "Chain OUTPUT (policy ACCEPT)" ;;
@@ -20,7 +20,7 @@ case "$name" in
     esac ;;
   nft)
     case "$all" in
-      *" list chain ip csf LOCALINPUT "*) printf 'table ip csf {\n\tchain LOCALINPUT {\n\t}\n}\n' ;;
+      *" list chain ip csf LOCALINPUT "*) [ -z "$FAKE_NFT_EMPTY" ] && printf 'table ip csf {\n\tchain LOCALINPUT {\n\t}\n}\n' ;;
       *" list set ip csf "*)              printf 'table ip csf {\n\tset x {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\telements = { 1.2.3.0/24, 5.5.5.5 }\n\t}\n}\n' ;;
       *" get element ip csf chain_DENY "*) case "$all" in *" 5.6.7.8 "*|*" 10.1.2.3 "*) ;; *) exit 1 ;; esac ;;
       *" get element "*)                  exit 1 ;;
