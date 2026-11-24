@@ -599,7 +599,10 @@ sub loadconfig
 		$config{DNSONLY} = 1
 	}
 
-	if (-e "/var/cpanel/smtpgidonlytweak" and !$config{GENERIC}) {
+	# cPanel's SMTP restriction clashes with a firewall that flushes every table (iptables backend). The nft
+	# backend only ever deletes its own table, so cPanel's cpanel_smtp_restrict tables are left alone and both
+	# can be active; csf SMTP_BLOCK is then optional rather than the replacement.
+	if (-e "/var/cpanel/smtpgidonlytweak" and !$config{GENERIC} and $backend eq 'iptables') {
 		if ($config{DNSONLY})
 		{
 			$warning .= "*WARNING* The cPanel option to 'Restrict outgoing SMTP to root, exim, and mailman' is incompatible with this firewall. The option must be disabled using \"/usr/local/cpanel/scripts/smtpmailgidonly off\" and the SMTP_BLOCK alternative in csf used instead\n";

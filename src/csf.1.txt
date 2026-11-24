@@ -28,6 +28,10 @@ Start the firewall rules
 Flush/Stop firewall rules (Note: lfd may restart csf)
 .TP
 .B
+--switch-flush
+Remove the rules of the backend that is NOT set in FIREWALL_BACKEND (left behind after switching between iptables and nft). Refuses unless the configured backend's rules are loaded
+.TP
+.B
 -r,  --restart
 Restart firewall rules (csf)
 .TP

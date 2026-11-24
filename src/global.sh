@@ -65,6 +65,13 @@ CSF_USR="/usr/local/csf"
 CSF_BIN="/usr/local/csf/bin"
 CSF_TPL="/usr/local/csf/tpl"
 CSF_CONF="/etc/csf/csf.conf"
+
+# #
+#   Fresh install marker. Captured when the installer sources this file, i.e. before it copies csf.conf into
+#   place, so csf_select_backend can tell a new install from an upgrade.
+# #
+
+if [ -e "${CSF_CONF}" ]; then CSF_CONF_PREEXISTING="true"; else CSF_CONF_PREEXISTING="false"; fi
 CSF_CHOWN_GENERAL="root:root"
 CSF_WEBMIN_SHARE_HOME="/usr/share/webmin"
 CSF_WEBMIN_SHARE_DEST="${CSF_WEBMIN_SHARE_HOME}/csf"
@@ -823,4 +830,52 @@ get_csf_ui_info()
 
     # Output: "IP:PORT USER PASS"
     printf '%s:%s %s %s\n' "${UI_IP}" "${UI_PORT}" "${UI_USER}" "${UI_PASS}"
+}
+
+# #
+#   Select firewall backend
+#   
+#   CSF_BACKEND=nft ./install.sh      new install using nftables (FIREWALL_BACKEND = "nft" in csf.conf)
+#   CSF_BACKEND=iptables ./install.sh explicit default
+#   
+#   Only honoured on a NEW install. On an upgrade csf may be running with iptables rules loaded; changing the
+#   backend underneath it would leave those rules in place next to the nftables ones. Switching an existing
+#   install is a deliberate procedure, see docs/nftables/06-phase6-install.md.
+# #
+
+csf_select_backend()
+{
+    local want="${CSF_BACKEND:-}"
+    [ -z "${want}" ] && return 0
+
+    case "${want}" in
+        iptables|nft) ;;
+        *)
+            warn "    CSF_BACKEND=\"${want}\" is not valid (use iptables or nft); keeping the default backend"
+            return 0
+            ;;
+    esac
+
+    if [ "${CSF_CONF_PREEXISTING}" = "true" ]; then
+        warn "    CSF_BACKEND ignored: ${CSF_CONF} already exists, so this is an upgrade. The backend is not changed on upgrades."
+        warn "    See docs/nftables/06-phase6-install.md to switch an existing install."
+        return 0
+    fi
+
+    if [ "${want}" = "nft" ]; then
+        local nftbin
+        nftbin="$(command -v nft 2>/dev/null || true)"
+        [ -z "${nftbin}" ] && [ -x /usr/sbin/nft ] && nftbin="/usr/sbin/nft"
+        if [ -z "${nftbin}" ]; then
+            error "    CSF_BACKEND=nft but the nft command is not installed; keeping the iptables backend. Install nftables first."
+            return 0
+        fi
+        if [ "${nftbin}" != "/usr/sbin/nft" ]; then
+            run sed -i "s|^NFT *=.*|NFT = \"${nftbin}\"|" "${CSF_CONF}"
+        fi
+    fi
+
+    run sed -i "s|^FIREWALL_BACKEND *=.*|FIREWALL_BACKEND = \"${want}\"|" "${CSF_CONF}"
+    ok "    Updating ${greenl}${CSF_CONF}${greym} setting ${fuchsial}FIREWALL_BACKEND=${white}\"${bluel}${want}${white}\"${greym}"
+    return 0
 }

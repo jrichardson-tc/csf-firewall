@@ -5349,7 +5349,7 @@ sub csfcheck
 		if ( $fwstate ne 'loaded' )
 		{
 			$0 = "lfd - starting csf...";
-			logfile( "iptables appears to have been flushed - running *csf startup*..." );
+			logfile( $fw->label . " appears to have been flushed - running *csf startup*..." );
 			&syscommand( __LINE__, "/usr/sbin/csf", "-sf" );
 			logfile( "csf startup completed" );
 			$0 = "lfd - processing";

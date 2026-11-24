@@ -1149,6 +1149,12 @@ for KEY in SYSLOG_LOG IPTABLES_LOG; do
 done
 
 # #
+#	Firewall backend: CSF_BACKEND=nft on a new install selects nftables
+# #
+
+csf_select_backend
+
+# #
 #	Check current value of
 #		TESTING="0"
 # #

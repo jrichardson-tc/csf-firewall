@@ -348,14 +348,28 @@ sub sanitize
     return $text;
 }
 
-if ( !-e $config{IPTABLES} )
-{
-	&error( __LINE__, "$config{IPTABLES} $config{IPTABLESWAIT} (iptables binary location) does not exist!" )
-}
+# #
+#	Firewall binaries
+#
+#	Only the binaries of the selected backend are required: a host that runs the nftables backend
+#	does not need iptables, ip6tables or ipset installed (EL10 minimal installs often lack them).
+# #
 
-if ( $config{IPV6} and !( -e $config{IP6TABLES} ) )
+if ( $fw->name eq 'iptables' )
 {
-	&error( __LINE__, "$config{IP6TABLES} $config{IPTABLESWAIT} (ip6tables binary location) does not exist!" )
+	if ( !-e $config{IPTABLES} )
+	{
+		&error( __LINE__, "$config{IPTABLES} $config{IPTABLESWAIT} (iptables binary location) does not exist!" )
+	}
+
+	if ( $config{IPV6} and !( -e $config{IP6TABLES} ) )
+	{
+		&error( __LINE__, "$config{IP6TABLES} $config{IPTABLESWAIT} (ip6tables binary location) does not exist!" )
+	}
+}
+elsif ( !-x $config{NFT} )
+{
+	&error( __LINE__, "$config{NFT} (nft binary location) does not exist or is not executable!" )
 }
 
 if ( ( -e "/etc/csf/csf.error" ) and ( $input{command} ne "--startf" ) and ( $input{command} ne "-sf" ) and ( $input{command} ne "-q" ) and ( $input{command} ne "--startq" ) and ($input{command} ne "--start") and ($input{command} ne "-s") and ($input{command} ne "--restart") and ($input{command} ne "-r") and ($input{command} ne "--enable") and ($input{command} ne "-e"))
@@ -384,6 +398,7 @@ if 		( ( $input{command} eq "--status" )			or ( $input{command} eq "-l" ) ) 	{ &
 elsif 	( ( $input{command} eq "--status6" ) 		or ( $input{command} eq "-l6" ) ) 	{ &dostatus6 }
 elsif 	( ( $input{command} eq "--version" ) 		or ( $input{command} eq "-v" ) ) 	{ &doversion }
 elsif 	( ( $input{command} eq "--stop" )			or ( $input{command} eq "-f" ) ) 	{ &csflock( "lock" );&dostop(0);&csflock( "unlock" ) }
+elsif 	( $input{command} eq "--switch-flush" ) 															{ &csflock( "lock" );&doswitchflush;&csflock( "unlock" ) }
 elsif 	( ( $input{command} eq "--startf" ) 		or ( $input{command} eq "-sf" ) ) 	{ &csflock( "lock" );&dostop(1);&dostart;&csflock( "unlock" ) }
 elsif 	( ( $input{command} eq "--start" ) 			or ( $input{command} eq "-s" ) 		or ( $input{command} eq "--restart" ) or ( $input{command} eq "-r" ) ) { if ( $config{LFDSTART} ) { &lfdstart } else { &csflock( "lock" );&dostop(1);&dostart;&csflock( "unlock" ) } }
 elsif 	( ( $input{command} eq "--startq" ) 		or ( $input{command} eq "-q" ) ) 	{ &lfdstart }
@@ -1556,6 +1571,54 @@ sub dostop
 }
 # end dostop
 ###############################################################################
+# start doswitchflush
+#
+#	csf --switch-flush
+#
+#	Switching FIREWALL_BACKEND leaves the old backend's rules loaded: restarting csf only replaces the rules of the
+#	configured backend. This removes the rules of the backend that is NOT configured, so a switch can be done
+#	without a moment where no firewall is loaded:
+#
+#		1. set FIREWALL_BACKEND to the new backend and run  csf -sf   (new rules loaded, old ones still there)
+#		2. csf --switch-flush                                         (old rules removed)
+#
+#	It reuses the same flush csf -f would have run for that backend. It refuses to run unless the configured
+#	backend's own rules are loaded, since removing the other set would otherwise leave the server unprotected.
+sub doswitchflush
+{
+	my $current = $fw->name;
+	my $other   = ( $current eq 'iptables' ) ? 'nft' : 'iptables';
+
+	# the configured backend must be up
+	my $cmd = $fw->loaded_cmd;
+	my @out = `$cmd 2>&1`;
+	chomp @out;
+	if ( $fw->loaded_state( @out ) ne 'loaded' )
+	{
+		print "csf: the configured " . $fw->label . " rules are not loaded. Run csf -sf first; nothing was removed.\n";
+		exit 1;
+	}
+
+	my $old = ConfigServer::Firewall->new( { %config, FIREWALL_BACKEND => $other } );
+	log_info( "Removing the " . $old->label . " rules left by the other backend (configured: " . $fw->label . ")${end}" );
+
+	if ( $other eq 'nft' )
+	{
+		my @err = $old->teardown;
+		if ( @err ) { print "$_\n" for @err; print "csf: unable to remove the " . $old->label . " ruleset\n"; exit 1 }
+	}
+	else
+	{
+		# dostop's iptables branch, run with the iptables backend in place of the configured one
+		local $fw = $old;
+		&dostop(0);
+	}
+
+	print "csf: " . $old->label . " rules removed; " . ( $current eq 'iptables' ? 'iptables' : 'nftables' ) . " is the active firewall\n";
+	return;
+}
+# end doswitchflush
+###############################################################################
 # start dostart
 sub dostart {
 	&backend_guard if !$fw->implemented;
@@ -1571,6 +1634,8 @@ sub dostart {
 			exit 1;
 		}
 	}
+
+	&nftables_service_warning;
 
 	if ($config{TESTING}) {&crontab("add")} else {&crontab("remove")}
 	if (-e "/etc/csf/csf.error") {unlink ("/etc/csf/csf.error")}
@@ -7596,6 +7661,37 @@ sub hook_iptables_warning {
 }
 # end hook_iptables_warning
 ###############################################################################
+# start nftables_service_warning
+#
+#	The distribution's nftables.service loads /etc/sysconfig/nftables.conf and, on stop and reload, runs
+#	"nft flush ruleset", which removes csf's tables together with everything else. csf.service is ordered
+#	after nftables.service so boot is fine; a later `systemctl stop|reload nftables` is what hurts. lfd puts
+#	csf back on its next check, but the admin should know. Only relevant for the nftables backend.
+sub nftables_service_warning {
+	return if $fw->name eq 'iptables';
+	return unless ConfigServer::Service::type() eq "systemd";
+	return unless -x $config{SYSTEMCTL};
+
+	my %state;
+	foreach my $query ( "is-enabled", "is-active" )
+	{
+		my ($childin, $childout);
+		my $pid = open3( $childin, $childout, $childout, $config{SYSTEMCTL}, $query, "nftables" );
+		my @reply = <$childout>;
+		waitpid( $pid, 0 );
+		chomp @reply;
+		$state{$query} = $reply[0] // "";
+	}
+
+	return unless $state{"is-enabled"} eq "enabled" or $state{"is-active"} eq "active";
+
+	$warning .= "*WARNING* nftables.service is " . ( $state{"is-enabled"} eq "enabled" ? "enabled" : "active" )
+	          . ". Its stop and reload run \"nft flush ruleset\", which also removes csf's table; lfd restores csf on its next check ("
+	          . "\"systemctl stop|reload nftables\" is the risk, a normal boot is ordered correctly). Use \"systemctl restart csf\" to apply csf changes instead\n";
+	return;
+}
+# end nftables_service_warning
+###############################################################################
 # start iptableslock
 sub iptableslock {
 	my $lock = shift;
@@ -7630,8 +7726,14 @@ sub checkvps {
 ###############################################################################
 # start modprobe
 sub modprobe {
-	# the module list below is iptables / xtables specific; nf_tables loads what it needs on demand
-	return if $fw->name ne 'iptables';
+	# the module list below is iptables / xtables specific; nf_tables loads what it needs on demand.
+	# The FTP helper is the exception worth asking for: a "ct helper" object needs nf_conntrack_ftp, and
+	# without it connections to the passive data ports are not recognised as related.
+	if ( $fw->name ne 'iptables' )
+	{
+		&loadmodule("nf_conntrack_ftp") if $config{USE_FTPHELPER} and -e $config{MODPROBE};
+		return;
+	}
 
 	if (-e $config{MODPROBE}) {
 		my @modules = ("ip_tables","ipt_multiport","iptable_filter","ipt_limit","ipt_LOG","ipt_REJECT","ipt_conntrack","ip_conntrack","ip_conntrack_ftp","iptable_mangle","ipt_REDIRECT","iptable_nat");

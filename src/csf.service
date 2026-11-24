@@ -1,6 +1,6 @@
 [Unit]
 Description=ConfigServer Firewall & Security - csf
-After=network.target
+After=network.target nftables.service
 Before=lfd.service
 
 [Service]

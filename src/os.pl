@@ -60,7 +60,9 @@ foreach my $module (@modules) {
 	}
 }
 
-if (-e "/usr/sbin/iptables-nft") {
+# With the nftables backend (CSF_BACKEND=nft) csf does not call iptables at all, so the system's iptables
+# alternatives are left alone.
+if (-e "/usr/sbin/iptables-nft" and ($ENV{CSF_BACKEND} // "") ne "nft") {
 	print STDERR "Configuration modified to use iptables-nft\n";
 	system("update-alternatives", "--set", "iptables", "/usr/sbin/iptables-nft");
 	if (-e "/usr/sbin/ip6tables-nft") {

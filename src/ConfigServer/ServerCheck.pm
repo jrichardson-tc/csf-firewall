@@ -1378,7 +1378,7 @@ sub whmcheck
 	&addline($status,"Check Password ENV variable","You should enable WHM > <a href='$cpurl/scripts2/tweaksettings' target='_blank'>Tweak Settings</a> > Hide login password from cgi scripts ");
 
 	$status = 0;
-	if (-e "/var/cpanel/smtpgidonlytweak") { $status = 1 }
+	if (-e "/var/cpanel/smtpgidonlytweak" and lc( $config{FIREWALL_BACKEND} // "iptables" ) ne "nft") { $status = 1 }
 	&addline($status,"Check SMTP Restrictions","This option in WHM will not function when running csf. You should disable WHM > Security Center > <a href='$cpurl/scripts2/smtpmailgidonly' target='_blank'>SMTP Restrictions</a> and use the csf configuration option SMTP_BLOCK instead");
 
 	if (-e "/etc/wwwacct.conf") {
