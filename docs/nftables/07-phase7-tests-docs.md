@@ -54,14 +54,24 @@ identical before and after.
   helper rules loaded `nf_conntrack_ftp` by itself and the passive data connection was admitted. csf's own
   `modprobe` stays as a precaution.
 
+- **A fresh install with `CSF_BACKEND=nft`** (cPanel installer, AlmaLinux 10.3, 2026-12-03). The running nft install was
+  removed with `uninstall.sh` and the branch installed again with `CSF_BACKEND=nft sh install.sh`:
+  `csf.conf` got `FIREWALL_BACKEND="nft"`, the `iptables` alternatives link was left alone (set to `auto` beforehand;
+  an `update-alternatives --set` would have made it `manual`), and csf started on the pure defaults (`TESTING = "1"`,
+  `LF_IPSET = "0"`, `SMTP_BLOCK = "0"`) with only `ip csf` and `ip6 csf` loaded, no iptables rule, no ipset, a new SSH
+  login working and `csftest.pl` passing. After restoring the previous settings and list entries, `csf -r` and
+  starting lfd produced a ruleset line-for-line identical to the one that was running before the uninstall (649
+  lines, counters ignored). `csf.service` has `After=network.target nftables.service`, `csf -d`/`-dr` change the sets,
+  Server Check shows no firewall failures, and the web UI answers.
+
 ## Still open
 
 - **AlmaLinux 9** (nft 1.0.x, kernel 5.14). Only AlmaLinux 10.3 has been tried on a real kernel. Features the backend
   relies on and that are worth checking first on 9: `ct count` in dynamic sets, `ct helper` objects with `l3proto`,
   interval sets with merged elements, `meta skuid`, `limit rate over`. `tests/run-all.sh --kernel` is the check to run
   there.
-- **A new install with `CSF_BACKEND=nft`** and **the other six installers.** The box went through uninstall,
-  install (iptables) and switch, which is the upgrade path.
+- **The other six installers** (CWP, CyberPanel, DirectAdmin, InterWorx, Vesta, generic). They call the same
+  `csf_select_backend`, covered by `tests/installer-backend.sh`; only the cPanel installer has been run for real.
 - **The web UI beyond the pages checked by hand.** It was opened in a browser on the test box and worked; there is
   no automated browser test.
 - **`DOCKER = "1"`** with a real Docker host.

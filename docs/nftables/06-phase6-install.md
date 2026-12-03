@@ -139,8 +139,8 @@ Test box: AlmaLinux 10.3, cPanel, kernel 6.12, nft 1.1.5, with the stock CSF 15.
 
 ## Not verified
 
-- The installers other than cPanel's (only `global.sh` logic and the call sites are tested), and a fresh install
-  with `CSF_BACKEND=nft` (the box was installed with `iptables` and switched, which is the upgrade path).
+- The installers other than cPanel's (only `global.sh` logic and the call sites are tested). A fresh install with
+  `CSF_BACKEND=nft` was run later, see `07-phase7-tests-docs.md`.
 - The web UI in a browser (`UI = "0"` on the box; the strings are plain interpolations and Server Check and
   `csftest.pl` were run through the same code).
 - `systemctl reload nftables` itself: the table deletion that it amounts to was tested, not the service.

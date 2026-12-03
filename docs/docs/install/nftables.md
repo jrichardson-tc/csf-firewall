@@ -233,7 +233,6 @@ Be aware of what has not been exercised on a real server:
 
 - **AlmaLinux 9** (nft 1.0, kernel 5.14). All real-kernel testing was on AlmaLinux 10.3.
 - The installers for cPanel's siblings (CWP, CyberPanel, DirectAdmin, InterWorx, Vesta, generic): the backend option is wired into all of them and unit-tested, but only the cPanel installer has been run for real.
-- A new install with `CSF_BACKEND=nft` (the test server was installed with iptables and switched).
 - `DOCKER = "1"` against a real Docker host.
 - `systemctl reload nftables` itself (the table deletion it amounts to was tested).
 - Very large numbers of simultaneous connections or sources against `CONNLIMIT` and `PORTFLOOD`.
