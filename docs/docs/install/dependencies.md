@@ -408,6 +408,12 @@ Blocklists can be handled in two ways:
 
 <br />
 
+!!! note "nftables backend"
+
+    With `FIREWALL_BACKEND = "nft"` (see [nftables Backend](nftables.md)) the same lists are loaded into native nftables sets, so the `ipset` package is **not** needed and neither are `iptables` and `ip6tables`; only the `nft` command is.
+
+<br />
+
 If you would like to utilize CSF's built-in IPSET integration, you will need to install the following 
 dependencies:
 

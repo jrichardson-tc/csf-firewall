@@ -283,6 +283,7 @@ nav:
           - Download: 'install/download.md'
           - Diagnostic Tests: 'install/tests.md'
           - Install: 'install/install.md'
+          - nftables Backend: 'install/nftables.md'
           - Start Services: 'install/services.md'
           - Enable Web Interface: 'install/webui.md'
           - Uninstall: 'install/uninstall.md'

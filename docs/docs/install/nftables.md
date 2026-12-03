@@ -1,0 +1,239 @@
+---
+title: Install › nftables Backend
+tags:
+    - install
+    - nftables
+    - iptables
+    - migrate
+---
+
+# nftables Backend
+
+CSF can drive the firewall with either **iptables** or **nftables**. This page explains what the nftables backend is, how to use it on a new install, how to move an existing server from iptables to nftables (and back), and what behaves differently.
+
+<br />
+
+## :aetherx-axj-bell:{ .icon-tldr } Summary
+
+- The backend is chosen with one setting in `/etc/csf/csf.conf`: `FIREWALL_BACKEND = "iptables"` (the default) or `FIREWALL_BACKEND = "nft"`.
+- With `nft`, CSF loads its rules into its own tables, `ip csf` and `ip6 csf`, in one atomic step. It deletes and rebuilds only those two tables and never touches tables created by other software (cPanel, Docker, your own).
+- Only the `nft` binary is needed. `iptables`, `ip6tables` and `ipset` are not used.
+- `csf.allow`, `csf.deny`, `csf.redirect`, the blocklists and every other CSF file keep their format. Country blocks and blocklists use native nftables sets, so `LF_IPSET` needs no extra software.
+- A new install can choose the backend with `CSF_BACKEND=nft sh install.sh`.
+- An existing install is switched in four commands without a moment where the server has no firewall (see [Switching an existing server](#switching-an-existing-server)).
+- Your own `csfpre.sh` / `csfpost.sh` hooks that call `iptables` or `ipset` must be rewritten for nftables. CSF warns about every such line.
+- Tested on AlmaLinux 10.3 with cPanel (kernel 6.12, nft 1.1.5). **AlmaLinux 9 has not been tested yet.**
+
+<br />
+
+---
+
+<br />
+
+## Requirements
+
+- Linux with nftables support in the kernel and the `nft` command (`nftables` package). On a cPanel server this is already the case.
+- Root access.
+- `firewalld` must not be running. CSF refuses to start while it is, with either backend.
+
+Check what you have:
+
+```shell
+nft --version
+nft list tables
+```
+
+The settings that point CSF at the tool are in `csf.conf`:
+
+```shell title="/etc/csf/csf.conf"
+FIREWALL_BACKEND = "iptables"
+NFT = "/usr/sbin/nft"
+```
+
+<br />
+
+---
+
+<br />
+
+## New install
+
+Pick the backend when you run the installer. It is written into the freshly copied `csf.conf`:
+
+```shell
+CSF_BACKEND=nft sh install.sh
+```
+
+- Accepted values are `nft` and `iptables`. Anything else is rejected and `iptables` is kept.
+- If `nft` is not installed, the installer reports an error and keeps `iptables`.
+- On a distribution where the installer would normally switch the `iptables` command to its nft variant (`update-alternatives`), that step is skipped for `nft`, because CSF no longer calls `iptables`.
+- `CSF_BACKEND` is **ignored on an upgrade** (when `/etc/csf/csf.conf` already exists). An existing install may be running with iptables rules loaded, and changing the backend underneath it would leave those rules in place next to the new ones. Use the steps below.
+
+As usual, set `TESTING = "0"` in `csf.conf` and restart when you are happy: `csf -ra`.
+
+<br />
+
+---
+
+<br />
+
+## Switching an existing server
+
+The new rules and the old rules can be loaded at the same time. A packet must pass both, so the server is never unprotected, and `csf --switch-flush` then removes the old ones.
+
+1. Make a copy of your configuration:
+   ```shell
+   cp -a /etc/csf /root/csf-backup
+   ```
+2. Keep a second SSH session open. Stop lfd and turn on testing mode, which makes a cron job run `csf -f` every few minutes so a mistake cannot lock you out for long:
+   ```shell
+   systemctl stop lfd
+   sed -i 's/^TESTING = .*/TESTING = "1"/' /etc/csf/csf.conf
+   ```
+3. Optional: check what CSF would load, using the kernel's own checker, without applying anything. Copy `extras/scripts/nft-dryrun.sh` from the CSF source to `/root/`, make it executable, point `NFT` at it, run `csf -r`, then point `NFT` back. The ruleset that CSF generated is saved in `/var/tmp/csf-nft-dryrun/`:
+   ```shell
+   chmod +x /root/nft-dryrun.sh
+   sed -i 's#^NFT = .*#NFT = "/root/nft-dryrun.sh"#' /etc/csf/csf.conf
+   sed -i 's/^FIREWALL_BACKEND = .*/FIREWALL_BACKEND = "nft"/' /etc/csf/csf.conf
+   csf -r
+   sed -i 's#^NFT = .*#NFT = "/usr/sbin/nft"#' /etc/csf/csf.conf
+   ```
+4. Switch and load. Both rule sets are now active:
+   ```shell
+   sed -i 's/^FIREWALL_BACKEND = .*/FIREWALL_BACKEND = "nft"/' /etc/csf/csf.conf
+   csf -sf
+   csf -l      # nftables table ip csf
+   csf -l6     # nftables table ip6 csf
+   ```
+   Check SSH, web, mail and anything else you depend on from a **new** connection.
+5. Remove the old rules. This refuses to run, and removes nothing, unless the nftables rules are loaded:
+   ```shell
+   csf --switch-flush
+   ```
+6. Turn testing mode off and start lfd:
+   ```shell
+   sed -i 's/^TESTING = .*/TESTING = "0"/' /etc/csf/csf.conf
+   csf -r
+   systemctl start lfd
+   ```
+
+!!! note "ipset"
+
+    `csf --switch-flush` runs the same commands as `csf -f` did on iptables, including `ipset destroy` when `LF_IPSET` is on. That removes every ipset on the host, not only CSF's, exactly as `csf -f` has always done.
+
+### Going back to iptables
+
+At any point:
+
+```shell
+sed -i 's/^FIREWALL_BACKEND = .*/FIREWALL_BACKEND = "iptables"/' /etc/csf/csf.conf
+csf -sf
+csf --switch-flush     # deletes the ip csf and ip6 csf tables
+```
+
+<br />
+
+---
+
+<br />
+
+## What is different
+
+Everything you configure in `csf.conf`, `csf.allow`, `csf.deny`, `csf.redirect`, `csf.blocklists` and the other files works as before. The differences are in how the rules look and in a few options that cannot be translated exactly.
+
+### Where the rules are
+
+| | iptables | nftables |
+|---|---|---|
+| Rules | the `filter`, `nat`, `raw` and `mangle` tables | `ip csf` and `ip6 csf` (the nat, raw and mangle chains are in the same table, prefixed `NAT_`, `RAW_`, `MANGLE_`, and `CT_` for the FTP helper) |
+| `csf -f` | flushes every iptables rule | delete only the two `csf` tables |
+| Other software's rules | removed on every CSF restart | untouched |
+| `csf -l` / `-l6` | per-table listings | the `csf` table of each family |
+| Sets (country, blocklists, allow/deny sets) | `ipset` | native nftables sets in the same table |
+| Log prefixes and chain names | | unchanged, so lfd and your log tools see the same lines |
+
+### Options that behave differently
+
+| Option | With nftables |
+|---|---|
+| `PORTFLOOD` | A per-source token bucket instead of a hit count. The average admitted rate is the same, but a sustained flood is held to `count/seconds` rather than blocked entirely. Details: `docs/nftables/04-phase4-native-features.md` |
+| `PORTKNOCKING` | Behaves the same: right order opens the port for that source, wrong order or an incomplete sequence does not, and the opening expires after the timeout. Knock state is not saved across a restart |
+| `CONNLIMIT` | Behaves the same. The counters are visible as sets named `connlimit_<hash>`; one set holds up to 65,535 sources |
+| `USE_FTPHELPER` | Works through a `ct helper` object. CSF loads `nf_conntrack_ftp` itself |
+| `DROP` / `DROP_OUT = "TARPIT"` | There is no nftables equivalent. CSF warns and uses `DROP` |
+| `csf --trace` | Not written to the kernel log. CSF tells you to use `nft monitor trace` |
+| `SMTP_BLOCK` | Works. On cPanel see [SMTP Restrictions](#cpanel-and-smtp-restrictions) |
+| `LF_IPSET` | Works with native sets; no `ipset` package needed |
+| `DOCKER` | Translated and loaded like the other rules. Not yet tested against a real Docker host |
+
+### Hooks: `csfpre.sh`, `csfpost.sh`, `pre.d`, `post.d`
+
+CSF deletes and rebuilds its own tables on every restart, so rules that a hook adds to them would not survive, and an `iptables` command in a hook no longer touches anything CSF owns. When you run `csf -r`, CSF warns about each script that runs `iptables`, `ip6tables`, `iptables-restore`, `ip6tables-restore` or `ipset`, with the line numbers.
+
+Port them like this:
+
+1. Put your rules in a table of your own:
+   ```shell title="/etc/csf/my-rules.nft"
+   table inet myrules {
+       chain input {
+           type filter hook input priority -10; policy accept;
+           tcp dport 8443 ip saddr 203.0.113.0/24 accept
+       }
+   }
+   ```
+2. Load it from `csfpost.sh` (or a `post.d` script). Delete the table first so the script can run more than once:
+   ```shell
+   nft delete table inet myrules 2>/dev/null
+   nft -f /etc/csf/my-rules.nft
+   ```
+
+An `accept` in your own table does **not** override a `drop` in CSF's table: every base chain on a hook is evaluated, and any `drop` ends it. A lower priority number runs first. To let an address through, put it in `csf.allow`.
+
+### cPanel and SMTP Restrictions
+
+With iptables, CSF has always told cPanel administrators to turn off *WHM › Security Center › SMTP Restrictions* and use `SMTP_BLOCK` instead, because CSF flushed every table including cPanel's. On the nftables backend that clash does not exist: cPanel's own `cpanel_smtp_restrict` tables are left alone, so CSF no longer shows that warning or the Server Check line.
+
+One overlap to know about. cPanel's restriction redirects a non-root user's connection to port 25 to the local mail server. That connection still has the server's public address and its original network interface when it reaches CSF, so `SMTP_BLOCK = "1"` rejects it ("connection refused") before the redirect can deliver it. With `SMTP_BLOCK = "0"` the redirect works as cPanel intends. Choose whichever behaviour you want.
+
+### nftables.service
+
+If the `nftables` service is enabled on your server, `systemctl stop nftables` and `systemctl reload nftables` run `nft flush ruleset`, which removes **all** tables, CSF's included. CSF starts after that service at boot, so boot is fine, and prints a warning at every start when the service is enabled or active.
+
+If it happens, lfd notices that the `csf` table is missing and reloads it on its next check. That check runs every 300 seconds, so the server is open for up to five minutes. Run `csf -r` yourself to restore it at once, and use `systemctl restart csf` rather than reloading `nftables`.
+
+<br />
+
+---
+
+<br />
+
+## Troubleshooting
+
+| Symptom | What to check |
+|---|---|
+| *The nftables table "csf" is not loaded* in Server Check | `nft list table ip csf`. If it is missing run `csf -sf` and read the output; also check whether something ran `nft flush ruleset` |
+| `csf -sf` reports an `nft:` error | The first line names the failing rule. Run the dry-run wrapper (`extras/scripts/nft-dryrun.sh`) to have the kernel check the whole ruleset without applying it |
+| `The path to nft is either not set or incorrect` | Set `NFT` in `csf.conf` (`command -v nft`) |
+| Rules from your hook are gone | Hooks must use `nft`, see the Hooks section above |
+| lfd logs `nftables appears to have been flushed` | Something removed the table: see [nftables.service](#nftablesservice). lfd has restored it |
+| `csftest.pl` (the **Test nftables** button) reports an error for a feature | The result lists which CSF option needs each feature. A fatal one means CSF cannot work on this kernel |
+| You are locked out | Testing mode (`TESTING = "1"`) flushes CSF every few minutes; or from the console run `csf -f` |
+
+What to send when you ask for help: `csf -v`, `nft --version`, `uname -r`, the output of `nft list tables`, and the CSF `-sf` output.
+
+<br />
+
+---
+
+<br />
+
+## Not tested yet
+
+Be aware of what has not been exercised on a real server:
+
+- **AlmaLinux 9** (nft 1.0, kernel 5.14). All real-kernel testing was on AlmaLinux 10.3.
+- The installers for cPanel's siblings (CWP, CyberPanel, DirectAdmin, InterWorx, Vesta, generic): the backend option is wired into all of them and unit-tested, but only the cPanel installer has been run for real.
+- A new install with `CSF_BACKEND=nft` (the test server was installed with iptables and switched).
+- `DOCKER = "1"` against a real Docker host.
+- `systemctl reload nftables` itself (the table deletion it amounts to was tested).
+- Very large numbers of simultaneous connections or sources against `CONNLIMIT` and `PORTFLOOD`.

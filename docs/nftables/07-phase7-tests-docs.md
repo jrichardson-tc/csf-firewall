@@ -1,0 +1,74 @@
+# nftables backend — Phase 7: tests, documentation, status
+
+Status: **complete for what can be done without more hosts.** This phase adds no firewall logic. It closes a test
+gap (IPv6 on a real kernel), puts every test behind one command, and writes the user-facing documentation.
+
+## Documents
+
+| Document | For | Content |
+|---|---|---|
+| `docs/docs/install/nftables.md` (in the docs site, under Install) | administrators | requirements, new install, switching an existing server and back, what behaves differently, hooks, cPanel, `nftables.service`, troubleshooting, what is untested |
+| `docs/nftables/00` … `06` | maintainers | the design (grammar inventory, backend seam, translator, sets, native features, UI/CLI, installer) with the evidence for each phase |
+| this file | maintainers | the test matrix and the remaining gaps |
+
+Smaller edits: the `FIREWALL_BACKEND` comment in `csf.conf` (no longer "experimental", says how to switch a running
+server), `changelog.txt`, a note in the dependencies, diagnostic-tests and pre/post-script pages, and the README's
+"requires iptables" sentence.
+
+## Running the tests
+
+```
+tests/run-all.sh                 # no root, no kernel: unit tests, trace comparison, installer test
+tests/run-all.sh --kernel        # the same, then the real-kernel tests (root, on a test host)
+tests/run-all.sh --kernel-only
+```
+
+The baseline for the trace comparison is rebuilt from git (`BASELINE_COMMIT`, default `c0d75db89`: the upstream
+tree plus only the `ServerCheck.pm` syntax repair), so a fresh checkout needs nothing else. `tests/Logger.t` fails
+36 of 132 subtests on the untouched upstream tree; the runner expects exactly that count so a change shows.
+
+| Layer | What it proves | Size | Needs |
+|---|---|---|---|
+| `tests/NFT.t`, `Firewall.t`, `HookWarning.t`, `CheckIP.t` | translation of csf's iptables grammar, refusals, batch/live/save/restore, sets, backend selection, hook scanner | 1,489 assertions | perl |
+| `tests/trace/compare.sh` | the iptables backend still issues byte-identical tool calls to the baseline; the nft backend loads one parsed transaction; golden default ruleset; installer-visible behaviour (no iptables binaries, cPanel SMTP, `nftables.service`, `--switch-flush`); lfd's firewall-facing subs | 68 checks | bubblewrap |
+| `tests/installer-backend.sh` | `csf_select_backend` (new install, upgrade, bad value, dry run, `nft` missing), the seven installers call it, `os.pl` alternatives | 17 checks | sh |
+| `tests/kernel/nft-sets-scratch.pl` | set operations on a real kernel | 47 | root, test host |
+| `tests/kernel/nft-connlimit-behavior.pl` | `CONNLIMIT` with real connections (IPv4) | 16 | root, test host |
+| `tests/kernel/nft-phase4-behavior.pl` | FTP helper, `PORTFLOOD`, `PORTKNOCKING`, `--trace` with real traffic (IPv4) | 25 | root, test host |
+| `tests/kernel/nft-ipv6-behavior.pl` (new) | the same four for `table ip6`: EPSV through the helper (with module autoload), `PORTFLOOD`, `PORTKNOCKING`, `CONNLIMIT`, per-source isolation | 23 | root, IPv6 on `lo` |
+| `tests/kernel/nft-usertable-coexist.pl` | a user's own table next to csf's: the advice in the hooks section | 18 | root, test host |
+
+Kernel tests use scratch tables named `csftest_*`, limit every rule of a hooked chain to the loopback interface and a
+few high ports (the runner in each test refuses a script that does not), never touch the `csf` tables, and delete
+what they created on exit. The IPv6 test also adds `fd00:c5f::2` … `::9` as `/128` addresses on `lo` for its run
+and removes them. All five were run on the AlmaLinux 10.3 test box through `tests/run-all.sh --kernel-only`
+(129 checks, all pass), and the box's live ruleset (`nft -s list ruleset` without counters) and table list were
+identical before and after.
+
+## Closed in this phase
+
+- **IPv6 with real traffic** for the FTP helper (EPSV), `PORTFLOOD`, `PORTKNOCKING` and `CONNLIMIT`: 23/23 on the
+  kernel. The sets are `ipv6_addr`, a different IPv6 source is unaffected by a flooding one, knock state is
+  per source, `save()` drops knock entries and keeps the lists, `restore()` is accepted.
+- **`nf_conntrack_ftp` autoload.** With `nf_conntrack_ftp` and `nf_nat_ftp` unloaded (`modprobe -r`), loading the
+  helper rules loaded `nf_conntrack_ftp` by itself and the passive data connection was admitted. csf's own
+  `modprobe` stays as a precaution.
+
+## Still open
+
+- **AlmaLinux 9** (nft 1.0.x, kernel 5.14). Only AlmaLinux 10.3 has been tried on a real kernel. Features the backend
+  relies on and that are worth checking first on 9: `ct count` in dynamic sets, `ct helper` objects with `l3proto`,
+  interval sets with merged elements, `meta skuid`, `limit rate over`. `tests/run-all.sh --kernel` is the check to run
+  there.
+- **A new install with `CSF_BACKEND=nft`** and **the other six installers.** The box went through uninstall,
+  install (iptables) and switch, which is the upgrade path.
+- **The web UI beyond the pages checked by hand.** It was opened in a browser on the test box and worked; there is
+  no automated browser test.
+- **`DOCKER = "1"`** with a real Docker host.
+- **`systemctl reload nftables`** itself (the table deletion it amounts to, and lfd's recovery, were tested).
+- **Scale:** tens of thousands of simultaneous sources against `CONNLIMIT`, a sustained `PORTFLOOD` flood, very large
+  blocklists in sets. Correctness is tested, not capacity.
+- **A real FTP client** through the helper, and `NAT` (`csf.redirect`) with real traffic. The ruleset for both loads on
+  the kernel and the helper is exercised with a minimal server, but not with `lftp` or a browser.
+- Upstream defects that are not ours and were left alone: `tests/Logger.t` (36 failures), `Sanity.pm` and
+  `GetIPs.pm` export nothing although `ServerCheck`, `Messenger` and `RBLCheck` import from them.

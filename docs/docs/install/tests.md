@@ -82,7 +82,11 @@ If you received any errors during the process of running `csftest.pl`, review th
 
 ### unknown option --dport: (CSF requires legacy iptables)
 
-If you see this error during the CSF tests, your system is using the nftables backend for iptables. CSF requires the legacy iptables backend. Check the current setting with:
+!!! tip "Using nftables instead"
+
+    This error only concerns the **iptables** backend. If you would rather run CSF on nftables, set `FIREWALL_BACKEND = "nft"` and see [nftables Backend](nftables.md); `csftest.pl` then tests the nftables features instead and none of the steps below are needed.
+
+If you see this error during the CSF tests, your system is using the nftables backend for iptables. The CSF **iptables** backend requires the legacy iptables backend. Check the current setting with:
 
 ```shell
 sudo update-alternatives --display iptables

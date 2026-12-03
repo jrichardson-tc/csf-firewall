@@ -1069,7 +1069,7 @@ This section simply outlines notes about ConfigServer Firewall
 
 ### CSF to Iptable Commands
 
-ConfigServer Firewall is a way to manage your existing firewall rules. In order for ConfigServer Firewall to work, your server must have the library `iptables` installed. ConfigServer Firewall is basically a wrapper for iptables, and has the additional option of adding a web UI so that you can visually manage your firewall instead of using commands. Without `iptables`, ConfigServer Firewall is useless.
+ConfigServer Firewall is a way to manage your existing firewall rules. In order for ConfigServer Firewall to work with its default backend, your server must have the library `iptables` installed (with the optional nftables backend, `FIREWALL_BACKEND = "nft"`, only the `nft` command is needed; see `docs/docs/install/nftables.md`). ConfigServer Firewall is basically a wrapper for iptables, and has the additional option of adding a web UI so that you can visually manage your firewall instead of using commands. Without `iptables`, ConfigServer Firewall is useless.
 
 <br />
 

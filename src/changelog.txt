@@ -1,5 +1,32 @@
 ChangeLog:
-15.10 - feat(conf): preserve custom user comments in config files across
+15.10 - feat(nftables): add an nftables firewall backend, selected with
+        FIREWALL_BACKEND = "nft" in csf.conf (default stays "iptables").
+        CSF loads its rules atomically into its own `ip csf` and `ip6 csf`
+        tables and never touches other tables; native sets replace ipset;
+        only the `nft` command is needed. PORTFLOOD uses a per-source token
+        bucket (close to, not identical to, iptables `recent`), TARPIT falls
+        back to DROP, `csf --trace` points to `nft monitor trace`
+
+        feat(nftables): new `csf --switch-flush` removes the rules of the
+        backend that is not configured, so a server can move between iptables
+        and nftables without a moment without a firewall
+
+        feat(install): `CSF_BACKEND=nft sh install.sh` selects the nftables
+        backend on a new install (ignored on upgrades)
+
+        feat(hooks): warn when csfpre.sh, csfpost.sh, pre.d or post.d scripts
+        run iptables, ip6tables or ipset while the nftables backend is active
+
+        feat(webui): "Test iptables", "View iptables Rules" and the Server
+        Check follow the configured backend
+
+        fix(cpanel): the "SMTP Restrictions are incompatible" warning applies
+        to the iptables backend only; cPanel's own nft tables are left alone
+        by the nftables backend
+
+        fix(lfd): the "firewall was flushed" message names the active backend
+
+        feat(conf): preserve custom user comments in config files across
         CSF updates
 
         feat(cyberpanel): footer theme toggle now syncs CyberPanel and CSF

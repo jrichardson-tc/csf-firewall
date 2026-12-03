@@ -80,6 +80,7 @@ As mentioned above, when installing CSF, two files will be loaded to your system
         - [x] `/etc/csf/csfpre.sh` <small>:aetherx-axd-note-sticky: _(alternative location)_</small>
     - Scripts run **before** any default iptables rules are applied, making this the ideal place to add
       custom firewall rules that should exist alongside CSF’s defaults.
+    - With `FIREWALL_BACKEND = "nft"` (see [nftables Backend](../install/nftables.md)), commands in these scripts that call `iptables`, `ip6tables`, `iptables-restore`, `ip6tables-restore` or `ipset` no longer affect CSF's rules and are reported by `csf -r` with their line numbers; put your rules in a table of your own and load it with `nft -f`.
 
 <br />
 
