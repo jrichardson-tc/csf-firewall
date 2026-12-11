@@ -11,6 +11,10 @@ ChangeLog:
         backend that is not configured, so a server can move between iptables
         and nftables without a moment without a firewall
 
+        fix(update): `csf -u` refuses to install a downloaded package that has
+        no nftables backend while FIREWALL_BACKEND is "nft", instead of
+        replacing csf and lfd with iptables-only code
+
         feat(install): `CSF_BACKEND=nft sh install.sh` selects the nftables
         backend on a new install (ignored on upgrades)
 

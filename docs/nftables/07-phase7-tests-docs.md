@@ -36,6 +36,7 @@ tree plus only the `ServerCheck.pm` syntax repair), so a fresh checkout needs no
 | `tests/kernel/nft-connlimit-behavior.pl` | `CONNLIMIT` with real connections (IPv4) | 16 | root, test host |
 | `tests/kernel/nft-phase4-behavior.pl` | FTP helper, `PORTFLOOD`, `PORTKNOCKING`, `--trace` with real traffic (IPv4) | 25 | root, test host |
 | `tests/kernel/nft-ipv6-behavior.pl` (new) | the same four for `table ip6`: EPSV through the helper (with module autoload), `PORTFLOOD`, `PORTKNOCKING`, `CONNLIMIT`, per-source isolation | 23 | root, IPv6 on `lo` |
+| `tests/host/update-guard.sh` | `csf -u` refuses a package without the nft backend and installs one with it (local download server, installs on the host: test host only, not part of `run-all.sh`) | 9 | root, csf installed |
 | `tests/kernel/nft-usertable-coexist.pl` | a user's own table next to csf's: the advice in the hooks section | 18 | root, test host |
 
 Kernel tests use scratch tables named `csftest_*`, limit every rule of a hooked chain to the loopback interface and a
@@ -63,6 +64,20 @@ identical before and after.
   starting lfd produced a ruleset line-for-line identical to the one that was running before the uninstall (649
   lines, counters ignored). `csf.service` has `After=network.target nftables.service`, `csf -d`/`-dr` change the sets,
   Server Check shows no firewall failures, and the web UI answers.
+
+- **The updater could silently undo the backend (found 2026-12-11, fixed).** The test box had `AUTO_UPDATES = "1"` and
+  the daily `csf -u` cron job installed the upstream release 16.01 over this fork on Dec 8: `csf`, `lfd` and `csf.conf`
+  were replaced (the new `csf.conf` had no `FIREWALL_BACKEND`, so the backend fell back to iptables), upstream csf
+  loaded 384 iptables rules and ipsets, and our `ip csf` tables stayed loaded, unmanaged, next to them. Nothing was
+  locked out, but a newly allowed IP would have been dropped by the stale table. Fix in `csf.pl`: while the
+  backend is not iptables, `csf -u` unpacks the package first and refuses to run its `install.sh` if
+  `ConfigServer/Firewall/NFT.pm` is not in it. Verified on the box against the real upstream package (refused: exit 1,
+  checksums of `csf`, `lfd`, `version.txt` unchanged, `/usr/src` clean) and with `tests/host/update-guard.sh`
+  (local server; refused and accepted cases). The box was then repaired by installing this tree over 16.01 (the
+  installer kept the settings and added `FIREWALL_BACKEND = "iptables"`) and repeating the switch (`csf -sf` with
+  both rule sets active, then `csf --switch-flush`); `AUTO_UPDATES` is now `"0"` there.
+  **Decision for you:** the fork's default download server is still upstream's, so this fork needs its own server or
+  `AUTO_UPDATES = "0"` as the shipped default.
 
 ## Still open
 

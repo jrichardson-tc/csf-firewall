@@ -4972,7 +4972,23 @@ sub doupdate
             if (! -z "/usr/src/csf/csf.tgz")
             {
 				log_info( "Unpacking new CSF package ${bluel}/usr/src/csf/csf.tgz${end}" );
-                system("cd /usr/src ; tar -xzf csf.tgz ; cd csf ; sh install.sh");
+                system("cd /usr/src ; tar -xzf csf.tgz");
+
+                # #
+                #   A package without the nftables backend would replace csf.pl and lfd.pl with code that only
+                #   drives iptables: the nft tables csf loaded would stay behind, unmanaged, next to a second
+                #   firewall (a newly allowed IP could still be dropped by the stale table). Refuse it.
+                # #
+
+                if ( $fw->name ne 'iptables' and ! -e "/usr/src/csf/ConfigServer/Firewall/NFT.pm" )
+                {
+                    log_fail( "The downloaded package has no nftables backend, but FIREWALL_BACKEND is \"" . $config{FIREWALL_BACKEND} . "\" on this server. Not installing it; CSF was left as it is.${end}" );
+                    log_label( "Set AUTO_UPDATES = \"0\" in csf.conf unless your download server provides a build with the nftables backend" );
+                    system("rm -Rf /usr/src/csf*");
+                    exit 1;
+                }
+
+                system("cd /usr/src/csf ; sh install.sh");
 
 				log_info( "Performing housekeeping on temp files${end}" );
                 system("rm -Rfv /usr/src/csf*");

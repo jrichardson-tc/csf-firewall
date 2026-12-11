@@ -207,6 +207,22 @@ If it happens, lfd notices that the `csf` table is missing and reloads it on its
 
 <br />
 
+## Updates
+
+`csf -u` and `AUTO_UPDATES = "1"` (a daily cron job) download CSF from the configured download server and install it over the running copy. A package that does not contain the nftables backend would replace `csf` and `lfd` with code that only knows iptables: the `ip csf` and `ip6 csf` tables would stay loaded but nothing would manage them any more, while a second firewall starts next to them. A host in that state can drop an IP you have just allowed, because the stale table has never heard of it.
+
+So while `FIREWALL_BACKEND = "nft"`, `csf -u` unpacks the download, and **refuses to install it if it has no nftables backend**: it exits with status 1, says why, removes the download and changes nothing.
+
+!!! warning "Use your own download server, or switch auto-update off"
+
+    The default download server is the upstream project's, and its packages do not contain the nftables backend. With `AUTO_UPDATES = "1"` the refusal happens every day and the host never updates. Set `AUTO_UPDATES = "0"` and update from your own packages, or point `/etc/csf/downloadservers` at a server that provides a build with the backend. On an **iptables** backend host nothing is checked: the update installs whatever the server offers, which replaces this fork with the upstream one.
+
+<br />
+
+---
+
+<br />
+
 ## Troubleshooting
 
 | Symptom | What to check |
