@@ -207,6 +207,27 @@ If it happens, lfd notices that the `csf` table is missing and reloads it on its
 
 <br />
 
+## Large lists and performance
+
+Loading is fast and memory is modest: 200,000 blocklist or country lines (about 98,000 ranges after merging) load in about 8 seconds, 500,000 lines in about 19 seconds, with a peak of about 200 MB for nft and 280 to 620 MB for the Perl process while it parses. Kernel memory grows by about 25 MB. Matching packets against the sets is not slower.
+
+What does get slower is **changing one entry while the table is large**. With nftables 1.1.5, every single-element command reads all the sets of the table first, so one ban, `csf -d`, `csf -dr` or `csf -g` costs time in proportion to the total number of elements in the table:
+
+| Ranges in the table | One change |
+|---|---|
+| 10,000 | about 0.08 s |
+| 50,000 | about 0.3 s |
+| 150,000 | about 1 s |
+| 400,000 | about 7.5 s |
+
+Changes made together in one command cost the same as one. If lfd blocks many addresses while you load large country or blocklist sets, expect each block to take about a second, and keep the lists you load to what you need (`CC_DENY`, `CC_ALLOW_FILTER`, `/etc/csf/csf.blocklists`). `csf -r` and a restart load everything at once and are not affected. `tests/kernel/nft-scale.pl` measures this on your own host.
+
+<br />
+
+---
+
+<br />
+
 ## Updates
 
 `csf -u` and `AUTO_UPDATES = "1"` (a daily cron job) download CSF from the configured download server and install it over the running copy. A package that does not contain the nftables backend would replace `csf` and `lfd` with code that only knows iptables: the `ip csf` and `ip6 csf` tables would stay loaded but nothing would manage them any more, while a second firewall starts next to them. A host in that state can drop an IP you have just allowed, because the stale table has never heard of it.
@@ -251,4 +272,4 @@ Be aware of what has not been exercised on a real server:
 - The installers for cPanel's siblings (CWP, CyberPanel, DirectAdmin, InterWorx, Vesta, generic): the backend option is wired into all of them and unit-tested, but only the cPanel installer has been run for real.
 - `DOCKER = "1"` against a real Docker host.
 - `systemctl reload nftables` itself (the table deletion it amounts to was tested).
-- Very large numbers of simultaneous connections or sources against `CONNLIMIT` and `PORTFLOOD`.
+- Very large numbers of simultaneous connections or sources against `CONNLIMIT` and `PORTFLOOD` (large *lists* are tested, see above).

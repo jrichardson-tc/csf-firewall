@@ -36,6 +36,7 @@ tree plus only the `ServerCheck.pm` syntax repair), so a fresh checkout needs no
 | `tests/kernel/nft-connlimit-behavior.pl` | `CONNLIMIT` with real connections (IPv4) | 16 | root, test host |
 | `tests/kernel/nft-phase4-behavior.pl` | FTP helper, `PORTFLOOD`, `PORTKNOCKING`, `--trace` with real traffic (IPv4) | 25 | root, test host |
 | `tests/kernel/nft-ipv6-behavior.pl` (new) | the same four for `table ip6`: EPSV through the helper (with module autoload), `PORTFLOOD`, `PORTKNOCKING`, `CONNLIMIT`, per-source isolation | 23 | root, IPv6 on `lo` |
+| `tests/kernel/nft-scale.pl` (new) | capacity: big sets loaded in one transaction, membership against an independent reference, cost of one change as the table grows, `save()`/`restore()`. Slow (10 min at the default 200,000 lines); only in `run-all.sh` with `CSF_SCALE_TEST=1` | 24 | root, test host, 1 GB free |
 | `tests/host/update-guard.sh` | `csf -u` refuses a package without the nft backend and installs one with it (local download server, installs on the host: test host only, not part of `run-all.sh`) | 9 | root, csf installed |
 | `tests/kernel/nft-usertable-coexist.pl` | a user's own table next to csf's: the advice in the hooks section | 18 | root, test host |
 
@@ -79,6 +80,38 @@ identical before and after.
   **Decision for you:** the fork's default download server is still upstream's, so this fork needs its own server or
   `AUTO_UPDATES = "0"` as the shipped default.
 
+- **Capacity (2026-12-11, test box: 4 CPUs, 3.6 GB).** `tests/kernel/nft-scale.pl`, 24/24 at 200,000 and at 500,000
+  IPv4 lines (plus IPv6 /48s), in a scratch table; the live ruleset was identical afterwards.
+
+  | Input lines | Ranges after merge | Load (parse + kernel) | Peak nft | Peak perl | Spot lookups vs reference | One add / delete |
+  |---|---|---|---|---|---|---|
+  | 200,000 | 98,216 | 8.3 s | 201 MB | 277 MB | agree | 0.86 / 0.93 s |
+  | 500,000 | not recorded | 19.0 s | 201 MB | 616 MB | agree | 1.5 / 1.6 s |
+
+  Kernel memory cost was small (slab +24 to +26 MB). `save()` takes about 1 s (1.7 to 1.9 MB), `restore()` under 1 s.
+
+  **Finding: with nft 1.1.5 any single-element command (`add element`, `delete element`, `get element`) reads every
+  set of the table first, so what one change costs depends on the total number of elements in the table, not on the
+  size of the set it touches.** Measured with spaced ranges in one table:
+
+  | Ranges in the table | add | delete | lookup | 100 adds in one command |
+  |---|---|---|---|---|
+  | 1,000 | 44 ms | 52 ms | 14 ms | 46 ms |
+  | 10,000 | 75 ms | 85 ms | 44 ms | 79 ms |
+  | 50,000 | 263 ms | 272 ms | 233 ms | 263 ms |
+  | 150,000 | 997 ms | 1,003 ms | 967 ms | 998 ms |
+  | 400,000 | about 7.5 s | | | same as one |
+
+  Batching removes the cost: a hundred adds in one command cost the same as one. `list set X` stays fast (5 ms).
+  For lfd this means a ban, `csf -d`, `csf -dr` and `csf -g` take about a second each once country or blocklist sets
+  hold ~150,000 ranges, and seconds beyond that; lookups through `csf -g` do the same. Rule matching in the kernel is
+  not affected. Options, none implemented: accept and document (done in the user guide); keep the big static sets in a
+  separate table so single changes touch a small one (needs a mark so that allow entries still win); batch the bans
+  lfd issues in one pass.
+
+  Test-writing trap, for the record: consecutive /24s merge into one range, so a "100,000 range" sweep built from
+  `$n * 256` was one element. The sweep uses spaced ranges and checks that they are separate.
+
 ## Still open
 
 - **AlmaLinux 9** (nft 1.0.x, kernel 5.14). Only AlmaLinux 10.3 has been tried on a real kernel. Features the backend
@@ -91,8 +124,8 @@ identical before and after.
   no automated browser test.
 - **`DOCKER = "1"`** with a real Docker host.
 - **`systemctl reload nftables`** itself (the table deletion it amounts to, and lfd's recovery, were tested).
-- **Scale:** tens of thousands of simultaneous sources against `CONNLIMIT`, a sustained `PORTFLOOD` flood, very large
-  blocklists in sets. Correctness is tested, not capacity.
+- **Scale of traffic:** tens of thousands of simultaneous sources against `CONNLIMIT` and a sustained `PORTFLOOD` flood.
+  Large sets are covered above; large connection counts are not.
 - **A real FTP client** through the helper, and `NAT` (`csf.redirect`) with real traffic. The ruleset for both loads on
   the kernel and the helper is exercised with a minimal server, but not with `lftp` or a browser.
 - Upstream defects that are not ours and were left alone: `tests/Logger.t` (36 failures), `Sanity.pm` and

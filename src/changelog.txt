@@ -15,6 +15,10 @@ ChangeLog:
         no nftables backend while FIREWALL_BACKEND is "nft", instead of
         replacing csf and lfd with iptables-only code
 
+        docs(nftables): single changes (a ban, csf -d) take time in proportion
+        to the total elements in the table with nft 1.1.5 (about 1 s at
+        150,000 ranges); loading 500,000 lines takes about 19 s
+
         feat(install): `CSF_BACKEND=nft sh install.sh` selects the nftables
         backend on a new install (ignored on upgrades)
 
