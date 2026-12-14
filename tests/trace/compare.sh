@@ -243,6 +243,23 @@ if grep -q 'nftables rules removed' "$WORK/run/p6_sw_ipt/stdout.txt" && [ "$(gre
 FAKE_IPT_EMPTY=1 "$HERE/run.sh" "$new" p6_sw_irefuse 0 iptables --switch-flush
 if [ "$(cat "$WORK/run/p6_sw_irefuse/exit.txt")" = "exit=1" ] && ! grep -q 'STDIN-BEGIN nft' "$WORK/run/p6_sw_irefuse/tr/trace.txt"; then ok "iptables configured but not loaded: --switch-flush refuses and removes nothing"; else bad "--switch-flush did not refuse (iptables not loaded)"; fi
 
+# DOCKER=1: with nft, csf's FORWARD chain also accepts DNATed traffic into the Docker devices (Docker's own accept rules
+# are in another table and cannot override csf's drop); DOCKER_DEVICE may list devices; the iptables backend is unchanged
+CONF_SET="DOCKER=1 DOCKER_DEVICE=docker0,br-+" "$HERE/run.sh" "$new" nft_dk 0 nft
+CONF_SET="DOCKER=1 DOCKER_DEVICE=docker0,br-+" "$HERE/run.sh" "$new" ipt_dk 0 iptables
+CONF_SET="DOCKER=1" "$HERE/run.sh" "$new" ipt_dk1 0 iptables
+CONF_SET="DOCKER=1 DOCKER_DEVICE=docker0;x" "$HERE/run.sh" "$new" nft_dkbad 0 nft -r
+nfwd() { sed -n '/^\tchain FORWARD {$/,/^\t}$/p' "$1" | sed -n '1,/^\t}$/p'; }
+dkf=$(nfwd "$WORK/run/nft_dk/tr/trace.txt")
+if [ "$(grep -c 'ct status dnat' <<< "$dkf")" = 2 ] && grep -q 'oifname "docker0" ct status dnat' <<< "$dkf" && grep -q 'oifname "br-\*" ct status dnat' <<< "$dkf" \
+   && grep -q 'iifname "br-\*" oifname != "br-\*" counter accept' <<< "$dkf"; then ok "nft DOCKER=1: FORWARD accepts DNATed traffic and the bridge traffic of every device in DOCKER_DEVICE (docker0,br-+)"
+else bad "nft DOCKER=1 FORWARD rules"; echo "$dkf"; fi
+if ! grep -q 'DNAT' "$WORK/run/ipt_dk/tr/trace.txt" && [ "$(grep -c '^CMD iptables.*-A\] \[FORWARD\].*\[br-+\]' "$WORK/run/ipt_dk/tr/trace.txt")" = 3 ] \
+   && ! grep -q 'DNAT' "$WORK/run/ipt_dk1/tr/trace.txt" && [ "$(grep -c '^CMD iptables.*FORWARD.*docker0' "$WORK/run/ipt_dk1/tr/trace.txt")" = 3 ]; then ok "iptables DOCKER=1: no DNAT rule; one device gives the same three FORWARD rules as before, a list gives them per device"
+else bad "iptables DOCKER=1 rules"; grep -E 'DNAT|FORWARD' "$WORK/run/ipt_dk/tr/trace.txt" | head; fi
+if grep -q 'invalid device name \[docker0;x\]' "$WORK/run/nft_dkbad/stdout.txt" && ! grep -q 'docker0;x' "$WORK/run/nft_dkbad/tr/trace.txt"; then ok "an invalid DOCKER_DEVICE name is reported and never reaches a rule"
+else bad "invalid DOCKER_DEVICE"; grep -i docker "$WORK/run/nft_dkbad/stdout.txt" | head -3; fi
+
 echo "lfd.pl nft path (iptablescmd / syscommand / faststart)"
 bash "$HERE/lfd-compare.sh" --nft "$new" "$GOLD" || fail=1
 
