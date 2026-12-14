@@ -7744,10 +7744,16 @@ sub checkvps {
 sub modprobe {
 	# the module list below is iptables / xtables specific; nf_tables loads what it needs on demand.
 	# The FTP helper is the exception worth asking for: a "ct helper" object needs nf_conntrack_ftp, and
-	# without it connections to the passive data ports are not recognised as related.
+	# without it connections to the passive data ports are not recognised as related. nf_nat_ftp is not brought
+	# in by the kernel (checked on 6.12): without it FTP behind a DNAT (csf.redirect) loses its data connections,
+	# the passive port is not translated and the connection reaches the firewall itself.
 	if ( $fw->name ne 'iptables' )
 	{
-		&loadmodule("nf_conntrack_ftp") if $config{USE_FTPHELPER} and -e $config{MODPROBE};
+		if ( $config{USE_FTPHELPER} and -e $config{MODPROBE} )
+		{
+			&loadmodule("nf_conntrack_ftp");
+			&loadmodule("nf_nat_ftp");
+		}
 		return;
 	}
 

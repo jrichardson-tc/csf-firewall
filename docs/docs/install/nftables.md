@@ -159,7 +159,7 @@ Everything you configure in `csf.conf`, `csf.allow`, `csf.deny`, `csf.redirect`,
 | `PORTFLOOD` | A per-source token bucket instead of a hit count. The average admitted rate is the same, but a sustained flood is held to `count/seconds` rather than blocked entirely. Details: `docs/nftables/04-phase4-native-features.md` |
 | `PORTKNOCKING` | Behaves the same: right order opens the port for that source, wrong order or an incomplete sequence does not, and the opening expires after the timeout. Knock state is not saved across a restart |
 | `CONNLIMIT` | Behaves the same. The counters are visible as sets named `connlimit_<hash>`; one set holds up to 65,535 sources |
-| `USE_FTPHELPER` | Works through a `ct helper` object. CSF loads `nf_conntrack_ftp` itself |
+| `USE_FTPHELPER` | Works through a `ct helper` object. CSF loads `nf_conntrack_ftp` and `nf_nat_ftp` itself. Passive and active FTP were tested with `curl`, the system `ftp` client and pure-ftpd, also through a `csf.redirect` DNAT and over IPv6 |
 | `DROP` / `DROP_OUT = "TARPIT"` | There is no nftables equivalent. CSF warns and uses `DROP` |
 | `csf --trace` | Not written to the kernel log. CSF tells you to use `nft monitor trace` |
 | `SMTP_BLOCK` | Works. On cPanel see [SMTP Restrictions](#cpanel-and-smtp-restrictions) |

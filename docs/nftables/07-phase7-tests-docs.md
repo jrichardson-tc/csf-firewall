@@ -37,14 +37,15 @@ tree plus only the `ServerCheck.pm` syntax repair), so a fresh checkout needs no
 | `tests/kernel/nft-phase4-behavior.pl` | FTP helper, `PORTFLOOD`, `PORTKNOCKING`, `--trace` with real traffic (IPv4) | 25 | root, test host |
 | `tests/kernel/nft-ipv6-behavior.pl` (new) | the same four for `table ip6`: EPSV through the helper (with module autoload), `PORTFLOOD`, `PORTKNOCKING`, `CONNLIMIT`, per-source isolation | 23 | root, IPv6 on `lo` |
 | `tests/kernel/nft-scale.pl` (new) | capacity: big sets loaded in one transaction, membership against an independent reference, cost of one change as the table grows, `save()`/`restore()`. Slow (10 min at the default 200,000 lines); only in `run-all.sh` with `CSF_SCALE_TEST=1` | 24 | root, test host, 1 GB free |
+| `tests/kernel/nft-netns-behavior.pl` (new) | NAT and real FTP in three network namespaces (client, firewall running csf's rules, server): `csf.redirect` REDIRECT/DNAT/SNAT/FORWARD for TCP, UDP and IPv6, `SMTP_REDIRECT`, the real `pure-ftpd` with `curl` and `ftp` clients through the helper (passive, active, IPv6) and through a DNAT. About 90 s. Unloads and reloads `nf_nat_ftp` on the host | 42 | root, `ip`, `pure-ftpd`, `curl`, `ftp` |
 | `tests/host/update-guard.sh` | `csf -u` refuses a package without the nft backend and installs one with it (local download server, installs on the host: test host only, not part of `run-all.sh`) | 9 | root, csf installed |
 | `tests/kernel/nft-usertable-coexist.pl` | a user's own table next to csf's: the advice in the hooks section | 18 | root, test host |
 
 Kernel tests use scratch tables named `csftest_*`, limit every rule of a hooked chain to the loopback interface and a
 few high ports (the runner in each test refuses a script that does not), never touch the `csf` tables, and delete
 what they created on exit. The IPv6 test also adds `fd00:c5f::2` … `::9` as `/128` addresses on `lo` for its run
-and removes them. All five were run on the AlmaLinux 10.3 test box through `tests/run-all.sh --kernel-only`
-(129 checks, all pass), and the box's live ruleset (`nft -s list ruleset` without counters) and table list were
+and removes them. The first five were run on the AlmaLinux 10.3 test box through `tests/run-all.sh --kernel-only`
+(129 checks, all pass); the scale and netns tests were run on their own (24 and 42 checks), and the box's live ruleset (`nft -s list ruleset` without counters) and table list were
 identical before and after.
 
 ## Closed in this phase
@@ -112,6 +113,32 @@ identical before and after.
   Test-writing trap, for the record: consecutive /24s merge into one range, so a "100,000 range" sweep built from
   `$n * 256` was one element. The sweep uses spaced ranges and checks that they are separate.
 
+- **NAT and real FTP (2026-12-14), `tests/kernel/nft-netns-behavior.pl`, 42/42 on the test box.** Every nft call is
+  `ip netns exec csfns_fw nft ...`, so csf's real `ip csf`/`ip6 csf` tables (default drop, LF_SPI) are loaded in a
+  namespace of their own; the host's `nft -s list ruleset` was identical afterwards.
+  - `csf.redirect`: `*|8081|*|8082|tcp` (REDIRECT) answers from the target port; the redirect does not bypass INPUT
+    (the filter sees the translated port); `-i`/`-d` restrict it; UDP replies come back from the original port;
+    Messenger-style IPv6 `multiport` REDIRECT works. `10.77.1.9|8443|10.77.2.2|443|tcp` (DNAT + SNAT + FORWARD)
+    reaches the server, which sees the firewall's address; other ports and the host's other address are not forwarded;
+    without the FORWARD accept for NEW it is dropped. The whole-address form `ipx|*|ipy|*|tcp` works.
+  - `SMTP_REDIRECT` (nat OUTPUT): an unlisted user is redirected to the local MTA, root and a `SMTP_ALLOWUSER` user are
+    not.
+  - Real FTP: the real `pure-ftpd` (anonymous, private `/var/ftp` bind mount) with `curl` (EPSV, PASV, EPRT, PORT,
+    listing) and the system `ftp` (passive and active), 1 MiB compared by md5. With no helper rules the control
+    connection works and every data connection (passive and active) is blocked; with csf's helper rules all of them
+    work; a direct connection to a passive port is dropped; IPv6 works with and without the helper.
+  - FTP behind a DNAT (`10.77.1.9|21|10.77.2.2|21|tcp`): works with the helper and `nf_nat_ftp` for `curl` (EPSV and
+    PASV-reply address), and for the `ftp` client in passive and active mode (the 227 and PORT lines are rewritten).
+  - **Defect found and fixed: `nf_nat_ftp` was not loaded.** The nft path of `csf.pl` loaded `nf_conntrack_ftp` only,
+    and the kernel (6.12) does not bring in `nf_nat_ftp` by itself. Without it, FTP behind a `csf.redirect` DNAT
+    connects and logs in, then every data connection goes to the firewall's own address, where nothing listens
+    ("connection refused" for passive, "500 I won't open a connection to ..." for active). `csf.pl` now loads both
+    modules when `USE_FTPHELPER` is set (the iptables path always did); `tests/trace/compare.sh` has a check for it
+    (verified to fail without the line). Plain FTP to the firewall host itself is not affected.
+  - Test-writing traps: the system `ftp` client's `passive` command toggles and the client starts in passive mode, so
+    the test asks it first; fetching a file proves nothing about the control connection (use `curl -I`); pure-ftpd
+    does a reverse DNS lookup per client unless started with `-H`, which a namespace without DNS turns into a timeout.
+
 ## Still open
 
 - **AlmaLinux 9** (nft 1.0.x, kernel 5.14). Only AlmaLinux 10.3 has been tried on a real kernel. Features the backend
@@ -123,10 +150,9 @@ identical before and after.
 - **The web UI beyond the pages checked by hand.** It was opened in a browser on the test box and worked; there is
   no automated browser test.
 - **`DOCKER = "1"`** with a real Docker host.
+- **NAT beyond what is above:** `csf.redirect` is IPv4 only (as in csf); a `DNAT` with `ETH_DEVICE` set and replies leaving through the other interface was not tested.
 - **`systemctl reload nftables`** itself (the table deletion it amounts to, and lfd's recovery, were tested).
 - **Scale of traffic:** tens of thousands of simultaneous sources against `CONNLIMIT` and a sustained `PORTFLOOD` flood.
   Large sets are covered above; large connection counts are not.
-- **A real FTP client** through the helper, and `NAT` (`csf.redirect`) with real traffic. The ruleset for both loads on
-  the kernel and the helper is exercised with a minimal server, but not with `lftp` or a browser.
 - Upstream defects that are not ours and were left alone: `tests/Logger.t` (36 failures), `Sanity.pm` and
   `GetIPs.pm` export nothing although `ServerCheck`, `Messenger` and `RBLCheck` import from them.
