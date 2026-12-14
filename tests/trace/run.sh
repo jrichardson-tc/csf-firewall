@@ -10,6 +10,7 @@
 #           SMTP_TWEAK=1       create /var/cpanel/smtpgidonlytweak (cPanel SMTP Restrictions on)
 #           PRE_SH / POST_SH   contents for /etc/csf/csfpre.sh / csfpost.sh
 #           CONF_SET="K=V K=V" extra csf.conf overrides (values must not contain spaces)
+#           FAKE_MODPROBE=1    replace modprobe with the recording fake (off by default: it adds CMD lines)
 #           TRACE_WORK=<dir> scratch dir (default: ${TMPDIR:-/tmp}/csf-trace)
 #   output: $TRACE_WORK/run/<run-name>/{tr/trace.txt,stdout.txt,exit.txt,etc/}
 #   
@@ -35,6 +36,7 @@ setk() { sed -i "s#^$1 = \".*\"#$1 = \"$2\"#" "$conf"; }
 setk TESTING 0; setk FASTSTART "$fast"; setk LF_IPSET 1; setk IPV6 1; setk LFDSTART 0
 sed -i "s#^NFT = .*#NFT = \"$FB/nft\"#" "$conf"
 setk SYSTEMCTL "$FB/systemctl"
+if [ -n "${FAKE_MODPROBE:-}" ]; then ln -sf fake "$WORK/fakebin/modprobe"; setk MODPROBE "$FB/modprobe"; fi
 for k in IPTABLES IPTABLES_SAVE IPTABLES_RESTORE IP6TABLES IP6TABLES_SAVE IP6TABLES_RESTORE IPSET; do
   setk $k "$FB/$(echo $k | tr 'A-Z_' 'a-z-')"
 done

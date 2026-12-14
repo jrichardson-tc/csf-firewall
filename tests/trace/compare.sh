@@ -88,6 +88,15 @@ if [ "$(grep -c '^CMD nft \[-f\] \[-\]$' "$WORK/run/nft_up/tr/trace.txt")" = 2 ]
    && grep -q '^table ip6 csf {$' "$WORK/run/nft_up/tr/trace.txt" && [ ! -e "$nseed/csf.4.saved" ]; then ok "--initup restores both tables atomically and consumes the saved files"
 else bad "--initup (nft)"; cat "$WORK/run/nft_up/tr/trace.txt"; fi
 
+# kernel modules: the FTP helper needs nf_conntrack_ftp, and FTP behind a DNAT needs nf_nat_ftp as well, which the
+# kernel does not load by itself (tests/kernel/nft-netns-behavior.pl shows what happens without it)
+FAKE_MODPROBE=1 CONF_SET="USE_FTPHELPER=21" "$HERE/run.sh" "$new" nft_mod 0 nft
+FAKE_MODPROBE=1 CONF_SET="USE_FTPHELPER=0" "$HERE/run.sh" "$new" nft_mod0 0 nft
+if grep -q '^CMD modprobe \[nf_conntrack_ftp\]$' "$WORK/run/nft_mod/tr/trace.txt" && grep -q '^CMD modprobe \[nf_nat_ftp\]$' "$WORK/run/nft_mod/tr/trace.txt" \
+   && ! grep -q '^CMD modprobe' "$WORK/run/nft_mod0/tr/trace.txt"; then
+  ok "USE_FTPHELPER loads nf_conntrack_ftp and nf_nat_ftp (and nothing is loaded with USE_FTPHELPER=0)"
+else bad "kernel modules for the FTP helper (nft)"; grep '^CMD modprobe' "$WORK/run/nft_mod/tr/trace.txt"; grep -c '^CMD modprobe' "$WORK/run/nft_mod0/tr/trace.txt"; fi
+
 FAKE_ERR=1 "$HERE/run.sh" "$new" nft_fail 0 nft
 if [ "$(cat "$WORK/run/nft_fail/exit.txt")" = "exit=1" ] && [ -e "$WORK/run/nft_fail/etc/csf.error" ] && [ "$(grep -c '^CMD nft \[-f\] \[-\]$' "$WORK/run/nft_fail/tr/trace.txt")" = 3 ]; then
   ok "failed load: fail-open (commit, then teardown of ip and ip6) and csf.error written"
