@@ -97,6 +97,24 @@ if grep -q '^CMD modprobe \[nf_conntrack_ftp\]$' "$WORK/run/nft_mod/tr/trace.txt
   ok "USE_FTPHELPER loads nf_conntrack_ftp and nf_nat_ftp (and nothing is loaded with USE_FTPHELPER=0)"
 else bad "kernel modules for the FTP helper (nft)"; grep '^CMD modprobe' "$WORK/run/nft_mod/tr/trace.txt"; grep -c '^CMD modprobe' "$WORK/run/nft_mod0/tr/trace.txt"; fi
 
+# --initdown with no table to save must not leave an (empty) saved file; --initup with an empty or refused saved file must
+# start csf in full instead of "restoring" nothing (a server left with no firewall, exit 0)
+dseed=$WORK/seed_down; rm -rf "$dseed"; mkdir -p "$dseed/lock" "$dseed/stats"; printf 'stale\n' > "$dseed/csf.4.saved"; printf 'stale\n' > "$dseed/csf.6.saved"
+FAKE_NFT_NOTABLE=1 SEEDVAR=$dseed "$HERE/run.sh" "$new" nft_down_none 1 nft --initdown
+if [ ! -e "$dseed/csf.4.saved" ] && [ ! -e "$dseed/csf.6.saved" ]; then ok "--initdown with csf's table already gone leaves no saved file (and removes a stale one)"
+else bad "--initdown with no table wrote or kept a saved file"; ls -l "$dseed"; fi
+SEEDVAR=$WORK/seed_nft_ok "$HERE/run.sh" "$new" nft_down_ok 1 nft --initdown 2>/dev/null
+eseed=$WORK/seed_empty; rm -rf "$eseed"; mkdir -p "$eseed/lock" "$eseed/stats"; : > "$eseed/csf.4.saved"; : > "$eseed/csf.6.saved"
+SEEDVAR=$eseed "$HERE/run.sh" "$new" nft_up_empty 1 nft --initup
+tu=$WORK/run/nft_up_empty/tr/trace.txt
+if [ "$(cat "$WORK/run/nft_up_empty/exit.txt")" = "exit=0" ] && grep -q 'unusable, starting csf' "$WORK/run/nft_up_empty/stdout.txt" && grep -q '^insert rule ip csf INPUT\|chain LOCALINPUT' "$tu"; then
+  ok "--initup with an empty saved file starts csf in full instead of loading nothing"
+else bad "--initup with an empty saved file"; cat "$WORK/run/nft_up_empty/stdout.txt" | head -5; grep -c '^CMD' "$tu"; fi
+rseed=$WORK/seed_refused; rm -rf "$rseed"; mkdir -p "$rseed/lock" "$rseed/stats"; printf 'table ip csf {\n}\n' > "$rseed/csf.4.saved"; printf 'table ip6 csf {\n}\n' > "$rseed/csf.6.saved"
+FAKE_ERR=1 SEEDVAR=$rseed "$HERE/run.sh" "$new" nft_up_refused 1 nft --initup
+if grep -q 'unusable: ' "$WORK/run/nft_up_refused/stdout.txt"; then ok "--initup: a saved ruleset that nft refuses is reported and csf is started in full"
+else bad "--initup with a refused saved ruleset"; head -5 "$WORK/run/nft_up_refused/stdout.txt"; fi
+
 FAKE_ERR=1 "$HERE/run.sh" "$new" nft_fail 0 nft
 if [ "$(cat "$WORK/run/nft_fail/exit.txt")" = "exit=1" ] && [ -e "$WORK/run/nft_fail/etc/csf.error" ] && [ "$(grep -c '^CMD nft \[-f\] \[-\]$' "$WORK/run/nft_fail/tr/trace.txt")" = 3 ]; then
   ok "failed load: fail-open (commit, then teardown of ip and ip6) and csf.error written"
