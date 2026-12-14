@@ -164,7 +164,40 @@ Everything you configure in `csf.conf`, `csf.allow`, `csf.deny`, `csf.redirect`,
 | `csf --trace` | Not written to the kernel log. CSF tells you to use `nft monitor trace` |
 | `SMTP_BLOCK` | Works. On cPanel see [SMTP Restrictions](#cpanel-and-smtp-restrictions) |
 | `LF_IPSET` | Works with native sets; no `ipset` package needed |
-| `DOCKER` | Translated and loaded like the other rules. Not yet tested against a real Docker host |
+| `DOCKER` | Works, with one addition for nftables and a list in `DOCKER_DEVICE`. Tested against Docker 29.10 on AlmaLinux 9 and 10. See [Docker](#docker) |
+
+### Docker
+
+With iptables, Docker puts its accept rules into the same `FORWARD` chain as CSF, so they work once Docker has been restarted after CSF. With nftables the two are in different tables, and a rule in Docker's table cannot override the `drop` at the end of CSF's `FORWARD` chain. Without `DOCKER = "1"`, containers have no network and published ports do not answer.
+
+Set `DOCKER = "1"`. CSF then accepts, in its `FORWARD` chain:
+
+- traffic from and to the devices in `DOCKER_DEVICE`, as before;
+- connections that Docker has DNATed to a container (`ct status dnat` towards those devices), which is what a published port (`-p 8080:80`) is. Docker's own rules still decide what is published: an unpublished container, or an unpublished port of a published container, stays unreachable from outside.
+
+`DOCKER_DEVICE` can list several devices, separated by commas, and accepts the `+` wildcard. The default `docker0` covers Docker's default bridge only. Containers on a **user-defined network** (every `docker compose` project, `docker network create`) use `br-<id>` bridges, so set
+
+```
+DOCKER_DEVICE = "docker0,br-+"
+```
+
+or those containers cannot reach the network and their published ports do not answer. A bridge with another name can be opened from `/etc/csf/csfpost.sh`, which runs after CSF has loaded its rules (tested):
+
+```
+#!/bin/bash
+nft add rule ip csf FORWARD iifname "mybridge0" accept
+nft add rule ip csf FORWARD oifname "mybridge0" ct state related,established accept
+nft add rule ip csf FORWARD oifname "mybridge0" ct status dnat accept
+```
+
+What was tested (`tests/host/docker-nft.sh`, a real Docker 29.10 in a podman container with its own network namespace, Docker's default iptables firewall backend, AlmaLinux 9 and 10):
+
+- Docker's tables are not touched when CSF restarts, stops or starts, and a restart of CSF does not cut a connection that is already open to a published port. Docker can be restarted in any order relative to CSF.
+- With `DOCKER = "0"` containers and published ports are blocked (the reason for the setting). With `DOCKER = "1"` and the default device the default bridge works and a user-defined network does not; with `docker0,br-+` both work.
+- A container reaching a service on the host over the bridge address is blocked by CSF's `INPUT` policy. Add the bridge to `ETH_DEVICE_SKIP` (for example `"docker0"`) if containers must reach host services.
+- Addresses in `csf.deny` are applied to `INPUT`, not to forwarded traffic, so they do not stop a connection to a published port. The iptables backend behaves the same. Restrict a published port with Docker's `DOCKER-USER` chain or bind it to a local address (`-p 127.0.0.1:8080:80`).
+
+Not tested: Docker's own experimental nftables firewall backend, Docker with IPv6 (`DOCKER_NETWORK6`), Docker Swarm, and podman/netavark or other software that forwards traffic (libvirt, Kubernetes). They have the same issue in principle: csf's `FORWARD` chain drops what it does not accept, so open their bridges the same way.
 
 ### Hooks: `csfpre.sh`, `csfpost.sh`, `pre.d`, `post.d`
 
@@ -272,5 +305,5 @@ Be aware of what has not been exercised on a real server:
 
 - **AlmaLinux 9 on its own kernel** (5.14). AlmaLinux 9 user space (nft 1.0.9, systemd 252) was tested in a container on a 6.12 kernel: the generic installer, all five real-kernel test suites, `systemctl reload nftables`, stop/start and boot order. The 5.14 kernel itself was not.
 - The installers for cPanel's siblings (CWP, CyberPanel, DirectAdmin, InterWorx, Vesta): the backend option is wired into all of them and unit-tested, but only the cPanel and the generic installer have been run for real.
-- `DOCKER = "1"` against a real Docker host.
+- `DOCKER = "1"` with Docker's own nftables firewall backend, with IPv6, or with podman and netavark (a real Docker with its default iptables backend was tested, see [Docker](#docker)).
 - Very large numbers of simultaneous connections or sources against `CONNLIMIT` and `PORTFLOOD` (large *lists* are tested, see above).

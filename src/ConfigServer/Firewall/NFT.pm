@@ -569,7 +569,18 @@ sub _spec
         {
             my $v = lc $take->( $o );
             die "invalid state list [$v]\n" unless $v =~ /^[a-z,]+$/;
-            push @f, "ct state $op$v";
+            if ( $v =~ /(?:^|,)(?:dnat|snat)(?:,|$)/ )
+            {
+                # DNAT and SNAT are conntrack statuses, not states: nft has `ct status dnat`. Only the one-value, non-negated
+                # form is translated (the use is "was this connection DNATed", e.g. a Docker published port)
+                die "state list [$v] mixes DNAT/SNAT with connection states, or lists more than one\n" unless $v =~ /^(?:dnat|snat)$/;
+                die "! with --ctstate DNAT/SNAT is not supported\n" if $op ne '';
+                push @f, "ct status $v";
+            }
+            else
+            {
+                push @f, "ct state $op$v";
+            }
         }
         elsif ( $o eq '--uid-owner' )                    { push @f, "meta skuid $op" . $take->( $o ) }
         elsif ( $o eq '--gid-owner' )                    { push @f, "meta skgid $op" . $take->( $o ) }

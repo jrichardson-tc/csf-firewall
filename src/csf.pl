@@ -2139,22 +2139,64 @@ sub dostart {
 	{
 		log_info( "Docker integration enabled${end}" );
 
+		# #
+		#\tDOCKER_DEVICE may list several devices, separated by commas or spaces, and may use the iptables wildcard
+		#\t"+" (docker0,br-+ for the default bridge and every user-defined network). The first one is the one the
+		#\tMASQUERADE rule is written for, as before.
+		# #
+
+		my @dockerdev = grep { $_ ne "" } split( /[\s,]+/, $config{DOCKER_DEVICE} );
+		my @baddev    = grep { $_ !~ /^[A-Za-z0-9_.:+-]+$/ } @dockerdev;
+		if ( @baddev )
+		{
+			$warning .= "*WARNING* DOCKER_DEVICE contains an invalid device name [" . join( " ", @baddev ) . "] - ignored\n";
+			@dockerdev = grep { $_ =~ /^[A-Za-z0-9_.:+-]+$/ } @dockerdev;
+		}
+		if ( !@dockerdev )
+		{
+			$warning .= "*WARNING* DOCKER is enabled but DOCKER_DEVICE has no usable device - using docker0\n";
+			@dockerdev = ( "docker0" );
+		}
+
+		# #
+		#\tThe nftables backend keeps csf's tables separate from Docker's. Docker's own accept rules are in its own
+		#\ttables and cannot override the drop at the end of csf's FORWARD chain (with iptables they share one chain), so
+		#\ta published port (a connection that Docker DNATs to a container) is accepted here too. Docker's own rules
+		#\tstill decide what is published.
+		# #
+
+		my $dockernat = ( $fw->name ne "iptables" );
+
 		&syscommand(__LINE__,"$config{IPTABLES} $config{IPTABLESWAIT} $verbose -N DOCKER");
 		if ($config{NAT})
 		{
 			&syscommand(__LINE__,"$config{IPTABLES} $config{IPTABLESWAIT} $verbose -t nat -N DOCKER");
 		}
-		&syscommand(__LINE__,"$config{IPTABLES} $config{IPTABLESWAIT} $verbose -t nat -A POSTROUTING -s $config{DOCKER_NETWORK4} ! -o $config{DOCKER_DEVICE} -j MASQUERADE");
-		&syscommand(__LINE__,"$config{IPTABLES} $config{IPTABLESWAIT} $verbose -A FORWARD -o $config{DOCKER_DEVICE} $statemodule RELATED,ESTABLISHED -j ACCEPT");
-		&syscommand(__LINE__,"$config{IPTABLES} $config{IPTABLESWAIT} $verbose -A FORWARD -i $config{DOCKER_DEVICE} ! -o $config{DOCKER_DEVICE} -j ACCEPT");
-		&syscommand(__LINE__,"$config{IPTABLES} $config{IPTABLESWAIT} $verbose -A FORWARD -i $config{DOCKER_DEVICE} -o $config{DOCKER_DEVICE} -j ACCEPT");
+		&syscommand(__LINE__,"$config{IPTABLES} $config{IPTABLESWAIT} $verbose -t nat -A POSTROUTING -s $config{DOCKER_NETWORK4} ! -o $dockerdev[0] -j MASQUERADE");
+		foreach my $dockerdevice ( @dockerdev )
+		{
+			&syscommand(__LINE__,"$config{IPTABLES} $config{IPTABLESWAIT} $verbose -A FORWARD -o $dockerdevice $statemodule RELATED,ESTABLISHED -j ACCEPT");
+			&syscommand(__LINE__,"$config{IPTABLES} $config{IPTABLESWAIT} $verbose -A FORWARD -i $dockerdevice ! -o $dockerdevice -j ACCEPT");
+			&syscommand(__LINE__,"$config{IPTABLES} $config{IPTABLESWAIT} $verbose -A FORWARD -i $dockerdevice -o $dockerdevice -j ACCEPT");
+			if ($dockernat)
+			{
+				&syscommand(__LINE__,"$config{IPTABLES} $config{IPTABLESWAIT} $verbose -A FORWARD -o $dockerdevice -m conntrack --ctstate DNAT -j ACCEPT");
+			}
+		}
 		if ($config{IPV6} and $config{NAT6} and $config{DOCKER_NETWORK6} ne "")
 		{
 			&syscommand(__LINE__,"$config{IP6TABLES} $config{IPTABLESWAIT} $verbose -N DOCKER");
-			&syscommand(__LINE__,"$config{IP6TABLES} $config{IPTABLESWAIT} $verbose -t nat -A POSTROUTING -s $config{DOCKER_NETWORK6} ! -o $config{DOCKER_DEVICE} -j MASQUERADE");
-			&syscommand(__LINE__,"$config{IP6TABLES} $config{IPTABLESWAIT} $verbose -A FORWARD -o $config{DOCKER_DEVICE} $statemodule RELATED,ESTABLISHED -j ACCEPT");
-			&syscommand(__LINE__,"$config{IP6TABLES} $config{IPTABLESWAIT} $verbose -A FORWARD -i $config{DOCKER_DEVICE} ! -o $config{DOCKER_DEVICE} -j ACCEPT");
-			&syscommand(__LINE__,"$config{IP6TABLES} $config{IPTABLESWAIT} $verbose -A FORWARD -i $config{DOCKER_DEVICE} -o $config{DOCKER_DEVICE} -j ACCEPT");
+			&syscommand(__LINE__,"$config{IP6TABLES} $config{IPTABLESWAIT} $verbose -t nat -A POSTROUTING -s $config{DOCKER_NETWORK6} ! -o $dockerdev[0] -j MASQUERADE");
+			foreach my $dockerdevice ( @dockerdev )
+			{
+				&syscommand(__LINE__,"$config{IP6TABLES} $config{IPTABLESWAIT} $verbose -A FORWARD -o $dockerdevice $statemodule RELATED,ESTABLISHED -j ACCEPT");
+				&syscommand(__LINE__,"$config{IP6TABLES} $config{IPTABLESWAIT} $verbose -A FORWARD -i $dockerdevice ! -o $dockerdevice -j ACCEPT");
+				&syscommand(__LINE__,"$config{IP6TABLES} $config{IPTABLESWAIT} $verbose -A FORWARD -i $dockerdevice -o $dockerdevice -j ACCEPT");
+				if ($dockernat)
+				{
+					&syscommand(__LINE__,"$config{IP6TABLES} $config{IPTABLESWAIT} $verbose -A FORWARD -o $dockerdevice -m conntrack --ctstate DNAT -j ACCEPT");
+				}
+			}
 		}
 	}
 	else

@@ -31,6 +31,16 @@ ChangeLog:
         fix(csf): load ConfigServer::Packages; a missing required binary made
         csf die with "Undefined subroutine getcommand" instead of the hint
 
+        fix(nftables): DOCKER = "1" now lets Docker's published ports work.
+        With nftables Docker's accept rules sit in another table and cannot
+        override the drop at the end of csf's FORWARD chain, so published
+        ports did not answer. csf also accepts connections that Docker has
+        DNATed to a container (ct status dnat; --ctstate DNAT is translated).
+        DOCKER_DEVICE accepts a list and the "+" wildcard (docker0,br-+) so
+        containers on user-defined networks work. The iptables rules are
+        unchanged for a single device. Tested against Docker 29.10 on
+        AlmaLinux 9 and 10 (tests/host/docker-nft.sh)
+
         docs(nftables): single changes (a ban, csf -d) take time in proportion
         to the total elements in the table with nft 1.1.5 (about 1 s at
         150,000 ranges); loading 500,000 lines takes about 19 s
