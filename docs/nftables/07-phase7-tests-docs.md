@@ -38,6 +38,7 @@ tree plus only the `ServerCheck.pm` syntax repair), so a fresh checkout needs no
 | `tests/kernel/nft-ipv6-behavior.pl` (new) | the same four for `table ip6`: EPSV through the helper (with module autoload), `PORTFLOOD`, `PORTKNOCKING`, `CONNLIMIT`, per-source isolation | 23 | root, IPv6 on `lo` |
 | `tests/kernel/nft-scale.pl` (new) | capacity: big sets loaded in one transaction, membership against an independent reference, cost of one change as the table grows, `save()`/`restore()`. Slow (10 min at the default 200,000 lines); only in `run-all.sh` with `CSF_SCALE_TEST=1` | 24 | root, test host, 1 GB free |
 | `tests/kernel/nft-netns-behavior.pl` (new) | NAT and real FTP in three network namespaces (client, firewall running csf's rules, server): `csf.redirect` REDIRECT/DNAT/SNAT/FORWARD for TCP, UDP and IPv6, `SMTP_REDIRECT`, the real `pure-ftpd` with `curl` and `ftp` clients through the helper (passive, active, IPv6) and through a DNAT. About 90 s. Unloads and reloads `nf_nat_ftp` on the host | 42 | root, `ip`, `pure-ftpd`, `curl`, `ftp` |
+| `tests/host/reload-nftables.sh` (new) | the real `nftables.service` and `csf.service` under a real systemd in a podman container with its own network namespace (`--network none`; AlmaLinux 9 and 10 images): `systemctl reload nftables` with the old and the new unit, stop/start, boot order, an empty saved ruleset. Builds an image, installs csf with the generic installer inside the booted container | 30 | root, podman, registry access |
 | `tests/host/update-guard.sh` | `csf -u` refuses a package without the nft backend and installs one with it (local download server, installs on the host: test host only, not part of `run-all.sh`) | 9 | root, csf installed |
 | `tests/kernel/nft-usertable-coexist.pl` | a user's own table next to csf's: the advice in the hooks section | 18 | root, test host |
 
@@ -139,19 +140,50 @@ identical before and after.
     the test asks it first; fetching a file proves nothing about the control connection (use `curl -I`); pure-ftpd
     does a reverse DNS lookup per client unless started with `-H`, which a namespace without DNS turns into a timeout.
 
+- **`systemctl reload nftables` (2026-12-14).** Run for real, but not on the test box: its `nftables.service` is
+  disabled, and starting it would re-add cPanel's table from `/etc/sysconfig/nftables.conf`. Instead
+  `tests/host/reload-nftables.sh` boots the almalinux `9-init` and `10-init` images with systemd, in their own network
+  namespace (`podman run --network none`; netavark never touches the host), installs this tree with
+  `CSF_BACKEND=nft sh install.sh` (the generic installer; it picks systemd or SysV by looking at PID 1, so it must run in
+  the booted container), and uses the distribution's own `nftables.service` (loads a user table from
+  `/etc/sysconfig/nftables.conf`). 30/30 on both (nft 1.0.9 / systemd 252 and nft 1.1.5 / systemd 257).
+  - Control (the unit as it was): `reload nftables` removes csf's table and nothing puts it back; the user's own table
+    is restored by the reload itself, so only csf is lost.
+  - **Fix: `csf.service` gets `ReloadPropagatedFrom=nftables.service` and `ExecReload=/usr/sbin/csf -r`.** The reload
+    command returns in about 40 ms and csf's tables are back about 0.5 s after it (`systemctl reload` does not wait
+    for the propagated reload). IPv6, `csf.deny` entries and the whole rule set return; three reloads in a row work.
+    The propagation needs `csf.service` to be active: with csf loaded by hand and the service inactive, nothing is
+    propagated (documented). `systemctl stop nftables` is not handled (documented, lfd or `csf -r` restores csf). The
+    change applies to the iptables backend as well (on the iptables-nft layer `flush ruleset` removes csf's rules too;
+    on legacy iptables it only makes a reload of nftables.service run `csf -r`).
+  - **Defect found and fixed: an empty saved ruleset left the server without a firewall.** When csf's table is already
+    gone at `systemctl stop|restart csf` (after `systemctl stop nftables`, an `nft flush ruleset`, a crash), `--initdown`
+    wrote an empty `/var/lib/csf/csf.4.saved`; the next `--initup` (restart or boot) "restored" it, printed
+    `(restoring nftables)`, exited 0 and loaded nothing. Now `--initdown` writes no file (and removes a stale one) when
+    there is nothing to save, and `--initup` falls back to a full start when the saved file is empty or nft refuses it,
+    saying so. The iptables backend's behaviour is unchanged (trace comparison still identical). Three new trace checks
+    (verified to fail on the old code).
+  - **Defect found and fixed (upstream, predates this branch): `csf.pl` never loaded `ConfigServer::Packages`**, so a
+    missing required binary (`unzip`, `host`, `sendmail`, ... on a minimal image) made csf die with "Undefined subroutine
+    &ConfigServer::Packages::getcommand" instead of printing the install hint.
+  - Test-writing traps: `systemctl reload` returns before the propagated reload has run (wait for the table, do not
+    assume); an empty file under `/etc/systemd/system/` masks a unit; `podman restart` needs a long `-t` for systemd to
+    run `ExecStop`.
+- **AlmaLinux 9 user space (2026-12-14).** The same container gives AlmaLinux 9 user space (nft 1.0.9, systemd 252, perl
+  5.32) on the test box's 6.12 kernel: the five real-kernel suites all pass there (47, 16, 25, 23, 18 checks), the generic
+  installer works, and the reload test passes. The 5.14 kernel of AlmaLinux 9 itself is still untested.
+
 ## Still open
 
-- **AlmaLinux 9** (nft 1.0.x, kernel 5.14). Only AlmaLinux 10.3 has been tried on a real kernel. Features the backend
-  relies on and that are worth checking first on 9: `ct count` in dynamic sets, `ct helper` objects with `l3proto`,
-  interval sets with merged elements, `meta skuid`, `limit rate over`. `tests/run-all.sh --kernel` is the check to run
-  there.
-- **The other six installers** (CWP, CyberPanel, DirectAdmin, InterWorx, Vesta, generic). They call the same
-  `csf_select_backend`, covered by `tests/installer-backend.sh`; only the cPanel installer has been run for real.
+- **AlmaLinux 9 on its own kernel** (5.14). User space is covered (above). Features worth checking first on 5.14, where
+  the 6.12 results do not apply: `ct count` in dynamic sets, `ct helper` objects with `l3proto`, interval sets with merged
+  elements, `meta skuid`, `limit rate over`. `tests/run-all.sh --kernel` is the check to run there.
+- **The other five installers** (CWP, CyberPanel, DirectAdmin, InterWorx, Vesta). They call the same
+  `csf_select_backend`, covered by `tests/installer-backend.sh`; only the cPanel and the generic installer have been run for real.
 - **The web UI beyond the pages checked by hand.** It was opened in a browser on the test box and worked; there is
   no automated browser test.
 - **`DOCKER = "1"`** with a real Docker host.
 - **NAT beyond what is above:** `csf.redirect` is IPv4 only (as in csf); a `DNAT` with `ETH_DEVICE` set and replies leaving through the other interface was not tested.
-- **`systemctl reload nftables`** itself (the table deletion it amounts to, and lfd's recovery, were tested).
 - **Scale of traffic:** tens of thousands of simultaneous sources against `CONNLIMIT` and a sustained `PORTFLOOD` flood.
   Large sets are covered above; large connection counts are not.
 - Upstream defects that are not ours and were left alone: `tests/Logger.t` (36 failures), `Sanity.pm` and

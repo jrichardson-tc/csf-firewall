@@ -44,6 +44,7 @@ use ConfigServer::Sanity;
 use ConfigServer::ServerCheck;
 use ConfigServer::ServerStats;
 use ConfigServer::Service;
+use ConfigServer::Packages;
 use ConfigServer::Messenger;
 use ConfigServer::RBLCheck;
 use ConfigServer::GetEthDev;
@@ -1082,9 +1083,9 @@ sub doinitup
 			my @data = <$IN>;
 			close ($IN);
 			chomp @data;
-			$fw->restore(4,\@data);
-
+			my @restore_err = $fw->restore(4,\@data);
 			unlink "/var/lib/csf/csf.4.saved";
+			&initup_unusable("IPv4", \@data, \@restore_err);
 		} else {
 			&dostop(1);
 			&dostart;
@@ -1099,9 +1100,9 @@ sub doinitup
 				my @data = <$IN>;
 				close ($IN);
 				chomp @data;
-				$fw->restore(6,\@data);
-
+				my @restore_err = $fw->restore(6,\@data);
 				unlink "/var/lib/csf/csf.6.saved";
+				&initup_unusable("IPv6", \@data, \@restore_err);
 			} else {
 				&dostop(1);
 				&dostart;
@@ -1116,6 +1117,24 @@ sub doinitup
 	return;
 }
 
+# #
+#	--initup › a saved ruleset that cannot be used
+#
+#	A saved file with nothing in it, or one the firewall tool refuses, would leave the server with no firewall at
+#	all while this exits 0. The nftables backend therefore falls back to a full start, as for a missing file.
+#	(iptables-restore's reply is not an error list, so the iptables backend is left exactly as it was.)
+# #
+sub initup_unusable
+{
+	my ( $family, $data, $err ) = @_;
+	return if $fw->name eq 'iptables';
+	return unless !grep( /\S/, @{ $data } ) or @{ $err };
+	print "(saved " . $fw->label . " $family ruleset unusable" . ( @{ $err } ? ": " . $err->[0] : "" ) . ", starting csf) ";
+	&dostop(1);
+	&dostart;
+	exit 0;
+}
+
 sub doinitdown
 {
 	if ($config{FASTSTART})
@@ -1125,10 +1144,15 @@ sub doinitdown
 			print "(saving " . $fw->label . ") ";
 
 			my @results = $fw->save(4);
-			open (my $OUT, ">", "/var/lib/csf/csf.4.saved");
-			flock ($OUT, LOCK_EX);
-			print $OUT join("\n",@results)."\n";
-			close ($OUT);
+			if ( @results or $fw->name eq 'iptables' ) {
+				open (my $OUT, ">", "/var/lib/csf/csf.4.saved");
+				flock ($OUT, LOCK_EX);
+				print $OUT join("\n",@results)."\n";
+				close ($OUT);
+			}
+			# nothing to save (the table was already removed, e.g. by nft flush ruleset): leave no empty file behind,
+			# --initup would restore it as an empty firewall
+			else { unlink "/var/lib/csf/csf.4.saved" }
 
 			if ($config{LF_IPSET}) {
 				if ($fw->set_available) {
@@ -1147,10 +1171,13 @@ sub doinitdown
 			print "(saving " . ( $fw->name eq "iptables" ? "ip6tables" : "nftables ip6" ) . ") ";
 
 			my @results = $fw->save(6);
-			open (my $OUT, ">", "/var/lib/csf/csf.6.saved");
-			flock ($OUT, LOCK_EX);
-			print $OUT join("\n",@results)."\n";
-			close ($OUT);
+			if ( @results or $fw->name eq 'iptables' ) {
+				open (my $OUT, ">", "/var/lib/csf/csf.6.saved");
+				flock ($OUT, LOCK_EX);
+				print $OUT join("\n",@results)."\n";
+				close ($OUT);
+			}
+			else { unlink "/var/lib/csf/csf.6.saved" }
 		}
 	}
 	return;
@@ -7681,8 +7708,9 @@ sub hook_iptables_warning {
 #
 #	The distribution's nftables.service loads /etc/sysconfig/nftables.conf and, on stop and reload, runs
 #	"nft flush ruleset", which removes csf's tables together with everything else. csf.service is ordered
-#	after nftables.service so boot is fine; a later `systemctl stop|reload nftables` is what hurts. lfd puts
-#	csf back on its next check, but the admin should know. Only relevant for the nftables backend.
+#	after nftables.service so boot is fine. A later `systemctl reload nftables` is answered by csf.service
+#	(ReloadPropagatedFrom + ExecReload); `systemctl stop nftables` is not, there lfd puts csf back on its next
+#	check, but the admin should know. Only relevant for the nftables backend.
 sub nftables_service_warning {
 	return if $fw->name eq 'iptables';
 	return unless ConfigServer::Service::type() eq "systemd";
@@ -7702,8 +7730,8 @@ sub nftables_service_warning {
 	return unless $state{"is-enabled"} eq "enabled" or $state{"is-active"} eq "active";
 
 	$warning .= "*WARNING* nftables.service is " . ( $state{"is-enabled"} eq "enabled" ? "enabled" : "active" )
-	          . ". Its stop and reload run \"nft flush ruleset\", which also removes csf's table; lfd restores csf on its next check ("
-	          . "\"systemctl stop|reload nftables\" is the risk, a normal boot is ordered correctly). Use \"systemctl restart csf\" to apply csf changes instead\n";
+	          . ". Its stop and reload run \"nft flush ruleset\", which also removes csf's table. A reload is handled: csf.service reloads csf right after it (while csf.service is active). "
+	          . "A stop is not: run \"csf -r\", or lfd restores csf on its next check. A normal boot is ordered correctly. Use \"systemctl restart csf\" to apply csf changes instead\n";
 	return;
 }
 # end nftables_service_warning

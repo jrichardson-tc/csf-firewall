@@ -19,6 +19,18 @@ ChangeLog:
         USE_FTPHELPER is set; without it FTP behind a csf.redirect DNAT lost
         its data connections
 
+        fix(nftables): `systemctl reload nftables` reloads csf as well
+        (csf.service: ReloadPropagatedFrom=nftables.service, ExecReload),
+        instead of leaving csf's tables removed by `nft flush ruleset`
+
+        fix(nftables): --initdown no longer writes an empty saved ruleset when
+        csf's table is already gone, and --initup starts csf in full if the
+        saved ruleset is empty or refused, instead of restoring nothing and
+        leaving the server without a firewall
+
+        fix(csf): load ConfigServer::Packages; a missing required binary made
+        csf die with "Undefined subroutine getcommand" instead of the hint
+
         docs(nftables): single changes (a ban, csf -d) take time in proportion
         to the total elements in the table with nft 1.1.5 (about 1 s at
         150,000 ranges); loading 500,000 lines takes about 19 s

@@ -199,7 +199,9 @@ One overlap to know about. cPanel's restriction redirects a non-root user's conn
 
 If the `nftables` service is enabled on your server, `systemctl stop nftables` and `systemctl reload nftables` run `nft flush ruleset`, which removes **all** tables, CSF's included. CSF starts after that service at boot, so boot is fine, and prints a warning at every start when the service is enabled or active.
 
-If it happens, lfd notices that the `csf` table is missing and reloads it on its next check. That check runs every 300 seconds, so the server is open for up to five minutes. Run `csf -r` yourself to restore it at once, and use `systemctl restart csf` rather than reloading `nftables`.
+- **`systemctl reload nftables`** is handled. `csf.service` is reloaded together with `nftables.service` and runs `csf -r` right after it, so CSF's tables are back about half a second after the reload command returns (measured: 0.5 s on AlmaLinux 9 and 10; the time grows with the size of your rule set, as `csf -r` does). This needs `csf.service` to be active, which it is after a normal boot (`systemctl is-active csf`). If you started CSF by hand without the service, the reload is not propagated.
+- **`systemctl stop nftables`** is not handled: the tables stay gone until you run `csf -r`, or until lfd notices on its next check (every 300 seconds), so the server is open for up to five minutes. Use `systemctl restart csf` to apply CSF changes, and do not stop `nftables.service` on a server that runs CSF.
+- Restarting `csf.service` while the table is already gone (after such a stop) starts CSF in full. Older builds saved an empty rule set at that moment and restored nothing at the next start or reboot, leaving the server without a firewall.
 
 <br />
 
@@ -268,8 +270,7 @@ What to send when you ask for help: `csf -v`, `nft --version`, `uname -r`, the o
 
 Be aware of what has not been exercised on a real server:
 
-- **AlmaLinux 9** (nft 1.0, kernel 5.14). All real-kernel testing was on AlmaLinux 10.3.
-- The installers for cPanel's siblings (CWP, CyberPanel, DirectAdmin, InterWorx, Vesta, generic): the backend option is wired into all of them and unit-tested, but only the cPanel installer has been run for real.
+- **AlmaLinux 9 on its own kernel** (5.14). AlmaLinux 9 user space (nft 1.0.9, systemd 252) was tested in a container on a 6.12 kernel: the generic installer, all five real-kernel test suites, `systemctl reload nftables`, stop/start and boot order. The 5.14 kernel itself was not.
+- The installers for cPanel's siblings (CWP, CyberPanel, DirectAdmin, InterWorx, Vesta): the backend option is wired into all of them and unit-tested, but only the cPanel and the generic installer have been run for real.
 - `DOCKER = "1"` against a real Docker host.
-- `systemctl reload nftables` itself (the table deletion it amounts to was tested).
 - Very large numbers of simultaneous connections or sources against `CONNLIMIT` and `PORTFLOOD` (large *lists* are tested, see above).
