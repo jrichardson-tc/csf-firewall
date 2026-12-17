@@ -144,6 +144,9 @@ if ! has_csf; then podman exec "$C" bash -c 'systemctl status csf --no-pager -l 
 check "after a reboot csf's table is loaded (csf.service started after nftables.service)" has_csf
 check "after a reboot the user's own table is loaded" has_user
 check "nftables.service entered before csf.service" in_c 'a=$(systemctl show nftables -p ActiveEnterTimestampMonotonic --value); b=$(systemctl show csf -p ActiveEnterTimestampMonotonic --value); [ "$a" -le "$b" ]'
+check "csf.service wants and is ordered after network-online.target" in_c 'systemctl show csf -p Wants --value | grep -qw network-online.target && systemctl show csf -p After --value | grep -qw network-online.target'
+check "lfd.service is ordered after network-online.target and csf.service" in_c 'systemctl show lfd -p After --value | grep -qw network-online.target && systemctl show lfd -p After --value | grep -qw csf.service'
+check "network-online.target was reached before csf.service started" in_c 'a=$(systemctl show network-online.target -p ActiveEnterTimestampMonotonic --value); b=$(systemctl show csf -p InactiveExitTimestampMonotonic --value); [ "$a" -gt 0 ] && [ "$a" -le "$b" ]'
 res=$(reload_and_poll); echo "      reload after reboot: $res"
 check "reload after a reboot also restores csf" has_csf
 
