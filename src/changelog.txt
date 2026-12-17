@@ -31,6 +31,18 @@ ChangeLog:
         fix(csf): load ConfigServer::Packages; a missing required binary made
         csf die with "Undefined subroutine getcommand" instead of the hint
 
+        fix(nftables): PORTFLOOD held a sustained flood to about twice the
+        configured rate: the per-source bucket entry expired `seconds` after
+        it was created and the source got a full burst again. The entry is
+        now refreshed on every new connection (nft `update`); a source that
+        keeps flooding gets the configured rate, as measured with real
+        traffic (tests/kernel/nft-load.pl)
+
+        fix(nftables): CONNLIMIT sets hold up to 1,048,576 sources instead of
+        65,535. A source arriving at a full set was not limited at all; the
+        new cap is above the kernel's default conntrack size, and an empty set
+        now uses less memory
+
         fix(nftables): DOCKER = "1" now lets Docker's published ports work.
         With nftables Docker's accept rules sit in another table and cannot
         override the drop at the end of csf's FORWARD chain, so published

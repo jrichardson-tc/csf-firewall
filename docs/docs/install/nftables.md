@@ -156,9 +156,9 @@ Everything you configure in `csf.conf`, `csf.allow`, `csf.deny`, `csf.redirect`,
 
 | Option | With nftables |
 |---|---|
-| `PORTFLOOD` | A per-source token bucket instead of a hit count. The average admitted rate is the same, but a sustained flood is held to `count/seconds` rather than blocked entirely. Details: `docs/nftables/04-phase4-native-features.md` |
+| `PORTFLOOD` | A per-source token bucket instead of a hit count. The average admitted rate is the same, but a sustained flood is held to `count/seconds` rather than blocked entirely (measured: a source flooding at 10/s against `80;tcp;20;5` gets 4.6/s through; other sources are unaffected). Up to 65,535 sources are tracked per port; a source that arrives when that many are tracked is not limited. Details: `docs/nftables/04-phase4-native-features.md` |
 | `PORTKNOCKING` | Behaves the same: right order opens the port for that source, wrong order or an incomplete sequence does not, and the opening expires after the timeout. Knock state is not saved across a restart |
-| `CONNLIMIT` | Behaves the same. The counters are visible as sets named `connlimit_<hash>`; one set holds up to 65,535 sources |
+| `CONNLIMIT` | Behaves the same, also at scale (tested with 15,000 sources holding 45,000 connections). The counters are visible as sets named `connlimit_<hash>`; one set holds up to 1,048,576 sources, more than the kernel's conntrack table holds by default (a source beyond a full set would not be limited) |
 | `USE_FTPHELPER` | Works through a `ct helper` object. CSF loads `nf_conntrack_ftp` and `nf_nat_ftp` itself. Passive and active FTP were tested with `curl`, the system `ftp` client and pure-ftpd, also through a `csf.redirect` DNAT and over IPv6 |
 | `DROP` / `DROP_OUT = "TARPIT"` | There is no nftables equivalent. CSF warns and uses `DROP` |
 | `csf --trace` | Not written to the kernel log. CSF tells you to use `nft monitor trace` |
@@ -306,4 +306,4 @@ Be aware of what has not been exercised on a real server:
 - **AlmaLinux 9 on its own kernel** (5.14). AlmaLinux 9 user space (nft 1.0.9, systemd 252) was tested in a container on a 6.12 kernel: the generic installer, all five real-kernel test suites, `systemctl reload nftables`, stop/start and boot order. The 5.14 kernel itself was not.
 - The installers for cPanel's siblings (CWP, CyberPanel, DirectAdmin, InterWorx, Vesta): the backend option is wired into all of them and unit-tested, but only the cPanel and the generic installer have been run for real.
 - `DOCKER = "1"` with Docker's own nftables firewall backend, with IPv6, or with podman and netavark (a real Docker with its default iptables backend was tested, see [Docker](#docker)).
-- Very large numbers of simultaneous connections or sources against `CONNLIMIT` and `PORTFLOOD` (large *lists* are tested, see above).
+- `CONNLIMIT` and `PORTFLOOD` at the scale of a real attack on a big server: tested with 45,000 connections from 15,000 sources and floods from up to 20,000 sources at 40,000 SYNs/s in a namespace on a 4-CPU test box, IPv4 only. Not tested: millions of sources, line-rate floods, IPv6 at that scale.

@@ -86,8 +86,9 @@
 #       the list is checked with (all checks of one list must agree). The list
 #       entry IS the "seen within --seconds" test, so these are exact.
 #       --update with --hitcount (PORTFLOOD) cannot be a list: it becomes a
-#       per-source token bucket (`limit rate over C/S burst C-1`), which admits
-#       C-1 hits and refills at C per S seconds. Close to, but not the same as,
+#       per-source token bucket (`update @rhits_<list> { ip saddr limit rate over
+#       C/S burst C-1 }`), which admits C hits and refills at C per S seconds; the
+#       entry lives until the source has been quiet for S seconds. Close to, but not the same as,
 #       xt_recent's sliding window (see docs/nftables/04-phase4-native-features.md).
 #
 #   FTP helper (-j CT --helper ftp, -m helper --helper ftp)
@@ -116,7 +117,13 @@ sub label       { return 'nftables' }
 sub implemented { return 1 }
 
 use constant TABLE_NAME => 'csf';
-use constant CONNLIMIT_SIZE => 65535;     # entries (source addresses) per connlimit set
+use constant CONNLIMIT_SIZE => 1048576;   # entries (source addresses) per connlimit set. A source is only in the set
+                                           # while it has live connections, so conntrack (nf_conntrack_max, per network
+                                           # namespace) bounds it; the cap is above the kernel's defaults so the set does
+                                           # not fill first (a full set does not limit new sources). Above 65535 the kernel
+                                           # uses its growable hash: no memory until entries arrive (at 65535 it
+                                           # preallocates about 2 MB per set)
+use constant RECENT_SIZE    => 65535;     # entries per recent_/rhits_ set (PORTKNOCKING, PORTFLOOD); xt_recent keeps 100
 
 my %FAMILY_KW = ( 4 => 'ip', 6 => 'ip6' );
 
@@ -650,7 +657,10 @@ sub _spec
                 push @dyn, { name => $meter, kind => 'rhits', seconds => $sec, list => $list };
                 if ( defined $burst )
                 {
-                    push @parts, "add \@$meter { $ip saddr limit rate over $rate burst $burst packets }";
+                    # update, not add: update refreshes the entry's timeout on every packet, so a source that keeps flooding keeps its
+                    # (empty) bucket. With add the entry expired --seconds after it was made and the source got a full burst
+                    # again: 1.9x the rate under a sustained flood (tests/kernel/nft-load.pl)
+                    push @parts, "update \@$meter { $ip saddr limit rate over $rate burst $burst packets }";
                     push @sets, $meter;
                 }
                 # hitcount 1: the packet itself is already the first hit, so the match is unconditional
@@ -1613,7 +1623,7 @@ sub _render_dyn
     return ( "\tset $name {", "\t\ttype $type", "\t\tsize " . CONNLIMIT_SIZE, "\t\tflags dynamic", "\t}" ) if $kind eq 'connlimit';
 
     die "recent list [$spec->{list}] is never checked with --seconds, so its timeout cannot be set\n" unless defined $spec->{seconds};
-    return ( "\tset $name {", "\t\ttype $type", "\t\tsize " . CONNLIMIT_SIZE, "\t\tflags dynamic,timeout", "\t\ttimeout $spec->{seconds}s", "\t}" );
+    return ( "\tset $name {", "\t\ttype $type", "\t\tsize " . RECENT_SIZE, "\t\tflags dynamic,timeout", "\t\ttimeout $spec->{seconds}s", "\t}" );
 }
 
 # the single statement that creates one of them live (idempotent `add`)
@@ -1628,7 +1638,7 @@ sub _dyn_stmt
     return "add set $kw " . TABLE_NAME . " $name { type $type; size " . CONNLIMIT_SIZE . "; flags dynamic; }" if $kind eq 'connlimit';
 
     die "recent list [$spec->{list}] needs --seconds to be created\n" unless defined $spec->{seconds};
-    return "add set $kw " . TABLE_NAME . " $name { type $type; size " . CONNLIMIT_SIZE . "; flags dynamic,timeout; timeout $spec->{seconds}s; }";
+    return "add set $kw " . TABLE_NAME . " $name { type $type; size " . RECENT_SIZE . "; flags dynamic,timeout; timeout $spec->{seconds}s; }";
 }
 
 sub _bset

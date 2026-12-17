@@ -27,7 +27,7 @@ The nft backend turns the connlimit match into a **dynamic set keyed on the sour
 
 ```
 table ip csf {
-    set connlimit_7e849c35 { type ipv4_addr; size 65535; flags dynamic; }
+    set connlimit_7e849c35 { type ipv4_addr; size 1048576; flags dynamic; }
     chain INPUT {
         iifname != "lo" tcp flags & (syn|rst|ack|fin) == (syn) tcp dport 22
             add @connlimit_7e849c35 { ip saddr ct count over 8 } counter jump CONNLIMIT
@@ -100,9 +100,16 @@ that were exactly that. Real servers close their sockets; the test now does too.
 
 - iptables kept its counters in a per-rule structure in the kernel; here they are visible as sets
   (`nft list sets ip csf`). They are named `connlimit_<hash>` and are excluded from `csf -g` and saved rulesets.
-- A set holds at most 65,535 source addresses (`CONNLIMIT_SIZE`); with the idle cleanup above, only addresses
-  with a live connection occupy an entry.
-- Not exercised: very many simultaneous sources (tens of thousands), and a SYN flood against the counter.
+- A set holds at most 1,048,576 source addresses (`CONNLIMIT_SIZE`); with the idle cleanup above, only addresses
+  with a live connection occupy an entry, so conntrack (`nf_conntrack_max`) is the real bound. **A full set does
+  not limit new sources**: the kernel cannot add the source, the rule does not match, and the connection goes on
+  to the port's accept (measured with a cap lowered to 1,000, `tests/kernel/nft-load.pl`). iptables connlimit has no
+  such cap. The first version used 65,535, which a busy server with a raised `nf_conntrack_max` could reach; the
+  cap is now above the kernel's default `nf_conntrack_max`, and above 65,535 the kernel uses its growable hash, so an
+  empty set costs nothing (at 65,535 it preallocated about 2 MB per set).
+- Load (2026-12-16, `tests/kernel/nft-load.pl`): 15,000 sources x 3 held connections (45,000) all admitted in about
+  2 s, every source's 4th refused, a new source still limited, the set drained to 0 one second after the
+  connections closed.
 
 ## Recent lists: PORTKNOCKING and PORTFLOOD
 
@@ -115,7 +122,7 @@ and the backend turns each into a statement on a dynamic set `recent_<list>` wit
 | `-m recent --rcheck --seconds S --name L` | `ip saddr @recent_L` |
 | `-m recent --update --seconds S --name L` | `ip saddr @recent_L update @recent_L { ip saddr }` |
 | `-m recent --name L --remove` | `ip saddr @recent_L delete @recent_L { ip saddr }` |
-| `-m recent --update --seconds S --hitcount C --name L` | `add @rhits_L { ip saddr limit rate over R burst C-1 packets }` |
+| `-m recent --update --seconds S --hitcount C --name L` | `update @rhits_L { ip saddr limit rate over R burst C-1 packets }` |
 
 - **The timeout is the `--seconds` the list is checked with.** The element's lifetime is the "seen within S
   seconds" test, so presence is exact. The set is declared with that timeout; every check of one list must agree
@@ -136,7 +143,7 @@ skipped knock or an incomplete sequence does not; the opening expires `T` second
 ### PORTFLOOD: close, not identical
 
 `--hitcount` needs a count of hits within a window, which no nft construct provides. The backend uses a
-per-source token bucket instead (`limit rate over R burst C-1 packets`). Measured on the kernel: with `burst B`,
+per-source token bucket instead (`update @rhits_L { ip saddr limit rate over R burst C-1 packets }`). Measured on the kernel: with `burst B`,
 exactly B packets pass before the first refusal (not rate+burst), and the bucket refills at the configured rate.
 So `PORTFLOOD = "22;tcp;5;300"` becomes "4 new connections pass, the 5th is dropped, one more is admitted every
 60 s" (`60/hour burst 4`).
@@ -146,7 +153,7 @@ So `PORTFLOOD = "22;tcp;5;300"` becomes "4 new connections pass, the 5th is drop
 | first C-1 new connections | pass | pass |
 | the C-th within S seconds | dropped | dropped |
 | while the attacker keeps going | stays blocked as long as >= C hits fall in the last S seconds (every dropped attempt is recorded too) | admits one connection per S/C seconds (dropped attempts cost nothing) |
-| after the attacker stops | unblocked once fewer than C hits remain in the window | bucket refills at C per S seconds; the entry itself expires S seconds after it was created |
+| after the attacker stops | unblocked once fewer than C hits remain in the window | bucket refills at C per S seconds; the entry expires S seconds after the source's last new connection |
 
 The average admitted rate is the same (C per S), but a sustained flood is not held to zero as with iptables:
 it is held to C/S. That is the nft way of "limiting new connections per time interval", which is what the option
@@ -155,6 +162,17 @@ smallest unit where it is at least 10 (rounding error at most 5%, exact for the 
 20 per 10 s = 120/minute). `PORTFLOOD = "x;tcp;1;S"` (one hit) cannot have a bucket (burst must be at least 1): the
 match is unconditional, as with iptables where the packet itself is the first hit. `--set` is still emitted as a
 list update; it is redundant next to the bucket and costs one set write per new connection.
+
+**`update`, not `add` (fixed 2026-12-16).** The first version wrote the bucket with `add`, which does not refresh the
+entry's timeout: the entry expired S seconds after it was created, even while the source kept flooding, and the
+source got a full burst again. Under a sustained flood of 10 new connections/s per source against
+`PORTFLOOD = "80;tcp;20;5"` (4/s), 1,000 sources each got **7.6/s** through. With `update` the same flood gets
+**4.6/s** (138 in 30 s = the burst of 20 plus 4/s), polite sources are never refused, and 20,000 sources at half the
+rate lose nothing (`tests/kernel/nft-load.pl`, which also runs the old form as a control).
+
+**Capacity.** The rate and list sets hold at most 65,535 sources (`RECENT_SIZE`; iptables `recent` keeps 100 per
+list by default). A source that arrives while the set is full is not limited (measured with a cap lowered to 1,000);
+the entries expire S seconds after a source's last new connection.
 
 ## FTP helper (USE_FTPHELPER)
 

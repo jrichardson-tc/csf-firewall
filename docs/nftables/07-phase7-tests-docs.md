@@ -40,6 +40,7 @@ tree plus only the `ServerCheck.pm` syntax repair), so a fresh checkout needs no
 | `tests/kernel/nft-netns-behavior.pl` (new) | NAT and real FTP in three network namespaces (client, firewall running csf's rules, server): `csf.redirect` REDIRECT/DNAT/SNAT/FORWARD for TCP, UDP and IPv6, `SMTP_REDIRECT`, the real `pure-ftpd` with `curl` and `ftp` clients through the helper (passive, active, IPv6) and through a DNAT. About 90 s. Unloads and reloads `nf_nat_ftp` on the host | 42 | root, `ip`, `pure-ftpd`, `curl`, `ftp` |
 | `tests/host/reload-nftables.sh` (new) | the real `nftables.service` and `csf.service` under a real systemd in a podman container with its own network namespace (`--network none`; AlmaLinux 9 and 10 images): `systemctl reload nftables` with the old and the new unit, stop/start, boot order, an empty saved ruleset. Builds an image, installs csf with the generic installer inside the booted container | 30 | root, podman, registry access |
 | `tests/host/docker-nft.sh` (new) | a real Docker 29.10 (docker-ce from Docker's repository) in a privileged podman container with its own network namespace (`--network none`), AlmaLinux 9 and 10 images: a published port and outbound masquerade on docker0 and on a user-defined network, with csf off, `DOCKER=0`, `DOCKER=1`, `DOCKER_DEVICE` as a list, a `csfpost.sh` recipe; unpublished containers stay unreachable; csf and Docker restarting under each other; an open connection across `csf -r`; container to host over the bridge | 39 | root, podman, registry access (Docker's repository) |
+| `tests/kernel/nft-load.pl` (new, with `nft-load-traffic.py`) | `CONNLIMIT` and `PORTFLOOD` under load, real traffic between two network namespaces (the client owns 10.80.0.0/15): 15,000 sources x 3 held connections, a 30 s flood from 1,000 sources at 10/s each (with the pre-fix `add` form as a control), 20,000 sources under the rate, full sets (caps lowered to 1,000); host ruleset and conntrack untouched | 25 | root, ip, nft, python3 |
 | `tests/host/update-guard.sh` | `csf -u` refuses a package without the nft backend and installs one with it (local download server, installs on the host: test host only, not part of `run-all.sh`) | 9 | root, csf installed |
 | `tests/kernel/nft-usertable-coexist.pl` | a user's own table next to csf's: the advice in the hooks section | 18 | root, test host |
 
@@ -52,6 +53,22 @@ identical before and after.
 
 ## Closed in this phase
 
+- **`CONNLIMIT` and `PORTFLOOD` under load** (`tests/kernel/nft-load.pl`, 25/25 on the test box). `CONNLIMIT`: 45,000
+  connections from 15,000 sources admitted in about 2 s, every 4th refused, the set drained 1 s after closing.
+  Found and fixed two problems:
+  **PORTFLOOD let a sustained flood through at 1.9x the rate**: the bucket was written with `add`, which does not
+  refresh the entry's timeout, so every `seconds` a flooding source got a fresh burst (7.6/s through against a 4/s
+  limit). Now `update` (4.6/s = burst + rate; the old form runs as a control).
+  **A full per-source set does not limit new sources** (measured for both, caps lowered to 1,000): the CONNLIMIT cap
+  went from 65,535 to 1,048,576, above the kernel's default `nf_conntrack_max`, which bounds the live sources anyway;
+  above 65,535 the kernel uses its growable hash, so the bigger cap costs less memory (65,535 preallocated about 2 MB
+  per set). PORTFLOOD/PORTKNOCKING sets stay at 65,535 (iptables `recent` keeps 100) and the limit is documented.
+  nft 1.0.9 (AlmaLinux 9) loads both forms.
+- **A real reboot of the test box** (AlmaLinux 10.3, cPanel, 2026-12-16), with `csf.service` active and
+  `nftables.service` disabled. At shutdown `csf --initdown` saved the rules; at boot `csf --initup` printed
+  "(restoring nftables) (restoring nftables ip6)" and consumed the saved files. `ip csf` and `ip6 csf` were identical to
+  the snapshot taken before the reboot (466 and 195 lines, `nft -s`, no difference), cPanel's `cpanel_smtp_restrict`
+  tables were back, lfd started after csf, SSH and the web UI port answered, unit states unchanged.
 - **`DOCKER = "1"` against a real Docker** (29.10, default iptables firewall backend, AlmaLinux 9 and 10 user space, 39/39 each).
   Found and fixed: the csf `FORWARD` chain has `policy drop`, and with nftables Docker's accept rules live in another
   table, so they cannot override it. With `DOCKER=1` containers could reach the outside through the default bridge, but
@@ -189,13 +206,24 @@ identical before and after.
 - **AlmaLinux 9 on its own kernel** (5.14). User space is covered (above). Features worth checking first on 5.14, where
   the 6.12 results do not apply: `ct count` in dynamic sets, `ct helper` objects with `l3proto`, interval sets with merged
   elements, `meta skuid`, `limit rate over`. `tests/run-all.sh --kernel` is the check to run there.
-- **The other five installers** (CWP, CyberPanel, DirectAdmin, InterWorx, Vesta). They call the same
+- **The other five installers** (CWP, CyberPanel, DirectAdmin, InterWorx, Vesta) will not be run: no way to test them here. They call the same
   `csf_select_backend`, covered by `tests/installer-backend.sh`; only the cPanel and the generic installer have been run for real.
 - **The web UI beyond the pages checked by hand.** It was opened in a browser on the test box and worked; there is
   no automated browser test.
 - **`DOCKER = "1"`** with Docker's own experimental nftables firewall backend, IPv6 (`DOCKER_NETWORK6`) and podman/netavark. Real Docker with the default iptables backend is covered (closed below).
+- **Block lists and Docker's published ports (decision pending).** `csf.deny` and temporary bans (`csf -td`, lfd's
+  blocks) are checked in `DENYIN`/`DENYOUT`, reached only from `INPUT`/`OUTPUT`. Traffic to a published port is DNATed
+  before routing and takes `FORWARD`, so a banned address still reaches the container (seen with the nft backend in
+  `tests/host/docker-nft.sh`; the iptables backend has the same jumps, not run). Possible change, nft backend: send
+  `ct status dnat` traffic in `FORWARD` through `DENYIN` as well. Caveat: port-specific deny entries
+  (`tcp|in|d=8080|s=...`) would see the container's port, not the published one; whole-address bans would work.
+- **Boot window (as in upstream csf, both backends).** `csf.service` is ordered `After=network.target`, not before
+  `network-pre.target` as nftables.service and firewalld are. On the reboot, eth0 was activated at 21:25:52.331 and
+  sshd started at 52.312; csf's rules were loaded at 53.636, so the host was reachable without csf's rules for about
+  1.3 s. Moving csf before the network would need the restore path to work without DNS and interface detection (a full
+  start after a missing saved file resolves hostnames in csf.allow and looks up ETH_DEVICE). Not changed.
 - **NAT beyond what is above:** `csf.redirect` is IPv4 only (as in csf); a `DNAT` with `ETH_DEVICE` set and replies leaving through the other interface was not tested.
-- **Scale of traffic:** tens of thousands of simultaneous sources against `CONNLIMIT` and a sustained `PORTFLOOD` flood.
-  Large sets are covered above; large connection counts are not.
+- **Scale beyond the load test:** millions of sources, line-rate floods, IPv6 at scale (`tests/kernel/nft-load.pl`
+  covers 45,000 connections / 15,000 sources and floods from 20,000 sources at 40,000 SYNs/s, IPv4).
 - Upstream defects that are not ours and were left alone: `tests/Logger.t` (36 failures), `Sanity.pm` and
   `GetIPs.pm` export nothing although `ServerCheck`, `Messenger` and `RBLCheck` import from them.
