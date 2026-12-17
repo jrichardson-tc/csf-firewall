@@ -215,12 +215,14 @@ identical before and after.
 - **The web UI beyond the pages checked by hand.** It was opened in a browser on the test box and worked; there is
   no automated browser test.
 - **`DOCKER = "1"`** with Docker Swarm, podman over IPv6, libvirt, Kubernetes (not run).
-- **Block lists and Docker's published ports (decision pending).** `csf.deny` and temporary bans (`csf -td`, lfd's
-  blocks) are checked in `DENYIN`/`DENYOUT`, reached only from `INPUT`/`OUTPUT`. Traffic to a published port is DNATed
-  before routing and takes `FORWARD`, so a banned address still reaches the container (seen with the nft backend in
-  `tests/host/docker-nft.sh`; the iptables backend has the same jumps, not run). Possible change, nft backend: send
-  `ct status dnat` traffic in `FORWARD` through `DENYIN` as well. Caveat: port-specific deny entries
-  (`tcp|in|d=8080|s=...`) would see the container's port, not the published one; whole-address bans would work.
+- **Block lists and Docker's published ports: decided, unchanged for now (2026-12-17).** `csf.deny` and temporary
+  bans (`csf -td`, lfd's blocks) are checked in `DENYIN`/`DENYOUT`, reached only from `INPUT`/`OUTPUT`. Traffic to a
+  published port is DNATed before routing and takes `FORWARD`, so a banned address still reaches the container (seen
+  with the nft backend in `tests/host/docker-nft.sh`; the iptables backend has the same jumps, not run). Decision:
+  keep this behavior, the same as csf on iptables; it is documented in the Docker section of `install/nftables.md`.
+  If it is revisited, the change considered was, nft backend: send `ct status dnat` traffic in `FORWARD` through
+  `DENYIN` as well. Caveat: port-specific deny entries (`tcp|in|d=8080|s=...`) would see the container's port, not
+  the published one; whole-address bans would work.
 - **Boot window: decided, network first (2026-12-16).** On the reboot, eth0 came up at 21:25:52.331 and csf's rules
   were loaded at 53.636, so the host was reachable without csf's rules for about 1.3 s; csf.service was ordered only
   `After=network.target` and in fact started before eth0 had its address. Decision: csf starts once the network is
