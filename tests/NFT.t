@@ -1028,9 +1028,9 @@ subtest 'connlimit › batch: sets are declared before the chains and loaded in 
     my $t = $f->render;
     my ( $v4, $v6 ) = split /^add table ip6 csf$/m, $t;
 
-    my @decl = $v4 =~ /^\tset (connlimit_\w+) \{\n\t\ttype ipv4_addr\n\t\tsize 65535\n\t\tflags dynamic\n\t\}$/mg;
+    my @decl = $v4 =~ /^\tset (connlimit_\w+) \{\n\t\ttype ipv4_addr\n\t\tsize 1048576\n\t\tflags dynamic\n\t\}$/mg;
     is( scalar @decl, 2, 'v4: two distinct sets (port 22 and port 80); the repeated rule shares its set' );
-    my @decl6 = $v6 =~ /^\tset (connlimit_\w+) \{\n\t\ttype ipv6_addr\n\t\tsize 65535\n\t\tflags dynamic\n\t\}$/mg;
+    my @decl6 = $v6 =~ /^\tset (connlimit_\w+) \{\n\t\ttype ipv6_addr\n\t\tsize 1048576\n\t\tflags dynamic\n\t\}$/mg;
     is( scalar @decl6, 1, 'v6: one set, typed ipv6_addr, in the ip6 table' );
 
     cmp_ok( index( $v4, "set $decl[0] {" ), '<', index( $v4, 'chain INPUT {' ), 'declared before the first chain' );
@@ -1048,7 +1048,7 @@ subtest 'connlimit › batch: FASTSTART restore path builds the same sets' => su
     $f->begin;
     $f->rule( 1, '/sbin/iptables -N CONNLIMIT' );
     is_deeply( [ $f->restore_batch( 4, 'filter', [ '-A INPUT -p tcp --syn --dport 22 -m connlimit --connlimit-above 8 -j CONNLIMIT' ] ) ], [], 'restore_batch accepts it' );
-    like( $f->render, qr/set connlimit_\w+ \{\n\t\ttype ipv4_addr\n\t\tsize 65535\n\t\tflags dynamic\n\t\}.*add \@connlimit_\w+ \{ ip saddr ct count over 8 \}/s, 'declared and used' );
+    like( $f->render, qr/set connlimit_\w+ \{\n\t\ttype ipv4_addr\n\t\tsize 1048576\n\t\tflags dynamic\n\t\}.*add \@connlimit_\w+ \{ ip saddr ct count over 8 \}/s, 'declared and used' );
 
     my ( $g ) = nft();
     $g->begin;
@@ -1062,10 +1062,10 @@ subtest 'connlimit › live: the counter set is created in the same transaction 
     my ( $f, $calls ) = nft( { IPV6 => 1 } );
     is_deeply( [ $f->rule( 1, $CL4 ) ], [], 'ok' );
     is( scalar @{ $calls }, 1, 'one nft call' );
-    like( $calls->[0]{stdin}, qr/^add set ip csf (connlimit_[0-9a-f]{8}) \{ type ipv4_addr; size 65535; flags dynamic; \}\nadd rule ip csf INPUT tcp flags .* add \@\1 \{ ip saddr ct count over 8 \} counter jump CONNLIMIT comment "c:[0-9a-f]{10}"\n$/, 'add set (idempotent) then add rule' );
+    like( $calls->[0]{stdin}, qr/^add set ip csf (connlimit_[0-9a-f]{8}) \{ type ipv4_addr; size 1048576; flags dynamic; \}\nadd rule ip csf INPUT tcp flags .* add \@\1 \{ ip saddr ct count over 8 \} counter jump CONNLIMIT comment "c:[0-9a-f]{10}"\n$/, 'add set (idempotent) then add rule' );
 
     $f->rule( 1, $CL6 );
-    like( $calls->[1]{stdin}, qr/^add set ip6 csf connlimit_[0-9a-f]{8} \{ type ipv6_addr; size 65535; flags dynamic; \}\nadd rule ip6 csf INPUT /, 'v6: ip6 table and ipv6_addr' );
+    like( $calls->[1]{stdin}, qr/^add set ip6 csf connlimit_[0-9a-f]{8} \{ type ipv6_addr; size 1048576; flags dynamic; \}\nadd rule ip6 csf INPUT /, 'v6: ip6 table and ipv6_addr' );
 
     $f->rule( 1, '/sbin/iptables -I INPUT -p tcp --dport 22 -m connlimit --connlimit-above 8 -j DROP' );
     like( $calls->[2]{stdin}, qr/^add set ip csf connlimit_\w+ .*\ninsert rule ip csf INPUT /s, 'insert as well' );
@@ -1155,12 +1155,12 @@ subtest 'recent › --hitcount cannot be a list: it is a per-source token bucket
 {
     my ( $f ) = nft( { IPV6 => 1 } );
     my ( $txt, $dyn, $sets ) = tr_dyn( $f, "/sbin/iptables -A INPUT -p tcp --dport 22 $NEW -m recent --update --seconds 300 --hitcount 5 --name 22 -j PORTFLOOD" );
-    is( $txt, 'tcp dport 22 ct state new add @rhits_22 { ip saddr limit rate over 60/hour burst 4 packets } counter jump PORTFLOOD', '5 hits / 300 s = 60 per hour, bucket of 4 (the 5th is over)' );
+    is( $txt, 'tcp dport 22 ct state new update @rhits_22 { ip saddr limit rate over 60/hour burst 4 packets } counter jump PORTFLOOD', '5 hits / 300 s = 60 per hour, bucket of 4 (the 5th is over)' );
     is_deeply( [ map { "$_->{kind}:$_->{name}:$_->{seconds}" } @{ $dyn } ], [ 'recent:recent_22:300', 'rhits:rhits_22:300' ], 'both declared, with the window as timeout' );
     is_deeply( $sets, [ 'rhits_22' ], 'only the bucket is referenced' );
 
     my ( $t6 ) = tr_dyn( $f, '/sbin/ip6tables -A INPUT -p tcp --dport 22 -m recent --update --seconds 300 --hitcount 5 --name 22 -j PORTFLOOD' );
-    like( $t6, qr/add \@rhits_22 \{ ip6 saddr limit rate over 60\/hour burst 4 packets \}/, 'v6' );
+    like( $t6, qr/update \@rhits_22 \{ ip6 saddr limit rate over 60\/hour burst 4 packets \}/, 'v6' );
 
     my ( $one ) = tr_dyn( $f, '/sbin/iptables -A X -m recent --update --seconds 60 --hitcount 1 --name z -j DROP' );
     is( $one, 'counter drop', 'hitcount 1: the packet is the first hit, so the match is unconditional' );
@@ -1240,8 +1240,8 @@ subtest 'recent › batch: PORTFLOOD sequence in both families' => sub
     my ( $v4, $v6 ) = split /^add table ip6 csf$/m, $t;
     like( $v4, qr/set rhits_22 \{\n\t\ttype ipv4_addr\n\t\tsize 65535\n\t\tflags dynamic,timeout\n\t\ttimeout 300s/, 'v4 bucket set' );
     like( $v6, qr/set rhits_22 \{\n\t\ttype ipv6_addr\n/, 'v6 bucket set is ipv6_addr' );
-    like( $v4, qr/add \@rhits_22 \{ ip saddr limit rate over 60\/hour burst 4 packets \} counter jump PORTFLOOD/, 'v4 rule' );
-    like( $v6, qr/add \@rhits_22 \{ ip6 saddr limit rate over 60\/hour burst 4 packets \} counter jump PORTFLOOD/, 'v6 rule' );
+    like( $v4, qr/update \@rhits_22 \{ ip saddr limit rate over 60\/hour burst 4 packets \} counter jump PORTFLOOD/, 'v4 rule' );
+    like( $v6, qr/update \@rhits_22 \{ ip6 saddr limit rate over 60\/hour burst 4 packets \} counter jump PORTFLOOD/, 'v6 rule' );
     is_deeply( [ $f->commit ], [], 'commit' );
 };
 

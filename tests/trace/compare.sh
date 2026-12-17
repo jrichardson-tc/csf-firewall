@@ -178,8 +178,8 @@ if grep -q 'ip saddr ct count over 5 }' "$cl/rs.nft" && grep -q 'ip6 saddr ct co
 if grep -q 'log prefix "Firewall: \*ConnLimit\* "' "$cl/rs.nft" && grep -q 'counter reject with tcp reset' "$cl/rs.nft"; then ok "CONNLIMIT: CONNLIMIT chain logs and resets"; else bad "CONNLIMIT chain contents"; fi
 matrix portflood  'PORTFLOOD=22;tcp;5;300,80;tcp;20;10' IPV6=1
 pf=$WORK/run/nftm_portflood
-nb=$(grep -c 'add @rhits_[0-9]* { ip6\? saddr limit rate over' "$pf/rs.nft")
-if [ "$nb" = 4 ] && grep -q 'ip saddr limit rate over 60/hour burst 4 packets } counter jump PORTFLOOD' "$pf/rs.nft" && grep -q 'ip6 saddr limit rate over 120/minute burst 19 packets } counter jump PORTFLOOD' "$pf/rs.nft"; then ok "PORTFLOOD: 2 ports x 2 families = 4 buckets (5/300s = 60/hour burst 4, 20/10s = 120/minute burst 19)"; else bad "PORTFLOOD buckets ($nb)"; fi
+nb=$(grep -c 'update @rhits_[0-9]* { ip6\? saddr limit rate over' "$pf/rs.nft")
+if [ "$nb" = 4 ] && grep -q 'ip saddr limit rate over 60/hour burst 4 packets } counter jump PORTFLOOD' "$pf/rs.nft" && grep -q 'ip6 saddr limit rate over 120/minute burst 19 packets } counter jump PORTFLOOD' "$pf/rs.nft"; then ok "PORTFLOOD: 2 ports x 2 families = 4 buckets, refreshed with update (5/300s = 60/hour burst 4, 20/10s = 120/minute burst 19)"; else bad "PORTFLOOD buckets ($nb)"; fi
 matrix portknock  'PORTKNOCKING=22;TCP;20;7000;8000;9000' PORTKNOCKING_LOG=1
 pk=$WORK/run/nftm_portknock
 nl=$(grep -c '^	set recent_PK_22_S[123] {' "$pk/rs.nft")

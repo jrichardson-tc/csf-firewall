@@ -11,6 +11,8 @@
 #                       tree with only the ServerCheck.pm syntax repair). Built with `git archive` into a temp dir.
 #     BASELINE_SRC      use this src directory as the baseline instead (skips git)
 #     CSF_SCALE_TEST    1 to include tests/kernel/nft-scale.pl (capacity, ten minutes or more; CSF_SCALE, CSF_SAMPLES)
+#     CSF_LOAD_TEST     1 to include tests/kernel/nft-load.pl (CONNLIMIT/PORTFLOOD under load in network namespaces,
+#                       about four minutes, 45,000 connections; needs python3; CSF_LOAD_SOURCES, CSF_LOAD_ONLY)
 #     NFT               nft binary for the kernel tests (default /usr/sbin/nft)
 #
 #   Exit status: 0 = everything passed, 1 = something failed.
@@ -92,6 +94,7 @@ if [ "$MODE" != unit ]; then
         for t in tests/kernel/*.pl; do
             # the capacity test takes ten minutes or more; run it with CSF_SCALE_TEST=1
             case "$t" in *nft-scale.pl) [ "${CSF_SCALE_TEST:-0}" = 1 ] || { echo "   skipped $t (set CSF_SCALE_TEST=1)"; continue; } ;; esac
+            case "$t" in *nft-load.pl) [ "${CSF_LOAD_TEST:-0}" = 1 ] || { echo "   skipped $t (set CSF_LOAD_TEST=1)"; continue; } ;; esac
             CSF_LIB="$ROOT/src" perl "$t" > "${TMPDIR:-/tmp}/csf-kernel-$(basename "$t").txt" 2>&1; rc=$?
             summary=$(grep -E '^RESULT|^[0-9]+ checks|checks, [0-9]+ failed|CLEANUP' "${TMPDIR:-/tmp}/csf-kernel-$(basename "$t").txt" | awk '!seen[$0]++' | tr '\n' ' ')
             echo "  $(basename "$t"): ${summary:-exit $rc}"
