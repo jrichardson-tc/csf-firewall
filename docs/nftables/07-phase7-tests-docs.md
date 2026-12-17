@@ -217,11 +217,14 @@ identical before and after.
   `tests/host/docker-nft.sh`; the iptables backend has the same jumps, not run). Possible change, nft backend: send
   `ct status dnat` traffic in `FORWARD` through `DENYIN` as well. Caveat: port-specific deny entries
   (`tcp|in|d=8080|s=...`) would see the container's port, not the published one; whole-address bans would work.
-- **Boot window (as in upstream csf, both backends).** `csf.service` is ordered `After=network.target`, not before
-  `network-pre.target` as nftables.service and firewalld are. On the reboot, eth0 was activated at 21:25:52.331 and
-  sshd started at 52.312; csf's rules were loaded at 53.636, so the host was reachable without csf's rules for about
-  1.3 s. Moving csf before the network would need the restore path to work without DNS and interface detection (a full
-  start after a missing saved file resolves hostnames in csf.allow and looks up ETH_DEVICE). Not changed.
+- **Boot window: decided, network first (2026-12-16).** On the reboot, eth0 came up at 21:25:52.331 and csf's rules
+  were loaded at 53.636, so the host was reachable without csf's rules for about 1.3 s; csf.service was ordered only
+  `After=network.target` and in fact started before eth0 had its address. Decision: csf starts once the network is
+  up, for a reliable full start (a start without a saved ruleset resolves hostnames in csf.allow and looks up
+  ETH_DEVICE), and the window is accepted. csf.service and lfd.service now have `Wants=` and
+  `After=network-online.target`. Not done: loading csf before the network.
+- **Decisions held by the maintainer:** the download server / `AUTO_UPDATES` default stay as they are (the branch goes
+  to a pull request); rebasing onto upstream 16.01 is on hold.
 - **NAT beyond what is above:** `csf.redirect` is IPv4 only (as in csf); a `DNAT` with `ETH_DEVICE` set and replies leaving through the other interface was not tested.
 - **Scale beyond the load test:** millions of sources, line-rate floods, IPv6 at scale (`tests/kernel/nft-load.pl`
   covers 45,000 connections / 15,000 sources and floods from 20,000 sources at 40,000 SYNs/s, IPv4).

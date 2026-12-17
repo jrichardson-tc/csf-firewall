@@ -234,6 +234,7 @@ If the `nftables` service is enabled on your server, `systemctl stop nftables` a
 
 - **`systemctl reload nftables`** is handled. `csf.service` is reloaded together with `nftables.service` and runs `csf -r` right after it, so CSF's tables are back about half a second after the reload command returns (measured: 0.5 s on AlmaLinux 9 and 10; the time grows with the size of your rule set, as `csf -r` does). This needs `csf.service` to be active, which it is after a normal boot (`systemctl is-active csf`). If you started CSF by hand without the service, the reload is not propagated.
 - **`systemctl stop nftables`** is not handled: the tables stay gone until you run `csf -r`, or until lfd notices on its next check (every 300 seconds), so the server is open for up to five minutes. Use `systemctl restart csf` to apply CSF changes, and do not stop `nftables.service` on a server that runs CSF.
+- **At boot** `csf.service` starts once the network is online (`After=network-online.target`), and lfd after it. Between the network coming up and CSF loading its saved rules the server is reachable without them, for about a second (1.3 s measured on a cPanel test box).
 - Restarting `csf.service` while the table is already gone (after such a stop) starts CSF in full. Older builds saved an empty rule set at that moment and restored nothing at the next start or reboot, leaving the server without a firewall.
 
 <br />

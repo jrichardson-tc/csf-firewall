@@ -31,6 +31,11 @@ ChangeLog:
         fix(csf): load ConfigServer::Packages; a missing required binary made
         csf die with "Undefined subroutine getcommand" instead of the hint
 
+        fix(systemd): csf.service and lfd.service start once the network is
+        online (Wants/After=network-online.target). csf was ordered only after
+        network.target and could start before the interfaces had their
+        addresses
+
         fix(nftables): PORTFLOOD held a sustained flood to about twice the
         configured rate: the per-source bucket entry expired `seconds` after
         it was created and the source got a full burst again. The entry is

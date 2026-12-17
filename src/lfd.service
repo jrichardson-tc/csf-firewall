@@ -1,6 +1,7 @@
 [Unit]
 Description=ConfigServer Firewall & Security - lfd
-After=network.target csf.service
+Wants=network-online.target
+After=network-online.target csf.service
 
 [Service]
 LimitNOFILE=4096

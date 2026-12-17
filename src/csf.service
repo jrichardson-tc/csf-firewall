@@ -1,6 +1,10 @@
 [Unit]
 Description=ConfigServer Firewall & Security - csf
-After=network.target nftables.service
+# Start once the network is up (interfaces have their addresses, DNS works): a full start resolves the hostnames in
+# csf.allow/csf.deny and looks up ETH_DEVICE. The host is reachable without csf's rules for the short time between
+# the network coming up and csf loading its rules (a decision: reliable start over closing that window).
+Wants=network-online.target
+After=network-online.target nftables.service
 Before=lfd.service
 # The distribution's nftables.service runs "nft flush ruleset" on reload, which also removes csf's nftables
 # tables (and, on the iptables-nft compatibility layer, csf's iptables rules). Reloading it reloads csf, after it.
