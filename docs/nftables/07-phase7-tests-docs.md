@@ -39,7 +39,7 @@ tree plus only the `ServerCheck.pm` syntax repair), so a fresh checkout needs no
 | `tests/kernel/nft-scale.pl` (new) | capacity: big sets loaded in one transaction, membership against an independent reference, cost of one change as the table grows, `save()`/`restore()`. Slow (10 min at the default 200,000 lines); only in `run-all.sh` with `CSF_SCALE_TEST=1` | 24 | root, test host, 1 GB free |
 | `tests/kernel/nft-netns-behavior.pl` (new) | NAT and real FTP in three network namespaces (client, firewall running csf's rules, server): `csf.redirect` REDIRECT/DNAT/SNAT/FORWARD for TCP, UDP and IPv6, `SMTP_REDIRECT`, the real `pure-ftpd` with `curl` and `ftp` clients through the helper (passive, active, IPv6) and through a DNAT. About 90 s. Unloads and reloads `nf_nat_ftp` on the host | 42 | root, `ip`, `pure-ftpd`, `curl`, `ftp` |
 | `tests/host/reload-nftables.sh` (new) | the real `nftables.service` and `csf.service` under a real systemd in a podman container with its own network namespace (`--network none`; AlmaLinux 9 and 10 images): `systemctl reload nftables` with the old and the new unit, stop/start, boot order, an empty saved ruleset. Builds an image, installs csf with the generic installer inside the booted container | 30 | root, podman, registry access |
-| `tests/host/docker-nft.sh` (new) | a real Docker 29.10 (docker-ce from Docker's repository) in a privileged podman container with its own network namespace (`--network none`), AlmaLinux 9 and 10 images: a published port and outbound masquerade on docker0 and on a user-defined network, with csf off, `DOCKER=0`, `DOCKER=1`, `DOCKER_DEVICE` as a list, a `csfpost.sh` recipe; unpublished containers stay unreachable; csf and Docker restarting under each other; an open connection across `csf -r`; container to host over the bridge | 39 | root, podman, registry access (Docker's repository) |
+| `tests/host/docker-nft.sh` (new; `ENGINE=docker\|podman`, `DOCKER_FW=iptables\|nftables`, `V6=1`) | a real Docker 29.10 (docker-ce from Docker's repository) or podman 6.1 in a privileged podman container with its own network namespace (`--network none`), AlmaLinux 9 and 10 images; Docker's iptables and nftables firewall backends, IPv6, podman/netavark: a published port and outbound masquerade on docker0 and on a user-defined network, with csf off, `DOCKER=0`, `DOCKER=1`, `DOCKER_DEVICE` as a list, a `csfpost.sh` recipe; unpublished containers stay unreachable; csf and Docker restarting under each other; an open connection across `csf -r`; container to host over the bridge | 39-50 (40 for podman) | root, podman, registry access (Docker's repository) |
 | `tests/kernel/nft-load.pl` (new, with `nft-load-traffic.py`) | `CONNLIMIT` and `PORTFLOOD` under load, real traffic between two network namespaces (the client owns 10.80.0.0/15): 15,000 sources x 3 held connections, a 30 s flood from 1,000 sources at 10/s each (with the pre-fix `add` form as a control), 20,000 sources under the rate, full sets (caps lowered to 1,000); host ruleset and conntrack untouched | 25 | root, ip, nft, python3 |
 | `tests/host/update-guard.sh` | `csf -u` refuses a package without the nft backend and installs one with it (local download server, installs on the host: test host only, not part of `run-all.sh`) | 9 | root, csf installed |
 | `tests/kernel/nft-usertable-coexist.pl` | a user's own table next to csf's: the advice in the hooks section | 18 | root, test host |
@@ -53,6 +53,10 @@ identical before and after.
 
 ## Closed in this phase
 
+- **`DOCKER = "1"` beyond Docker's default setup** (2026-12-16, AlmaLinux 10): Docker 29.10 with its default iptables
+  firewall backend plus IPv6 50/50, Docker with its nftables firewall backend (tables `ip`/`ip6 docker-bridges`) plus
+  IPv6 50/50, podman 6.1 with netavark (table `inet netavark`, `DOCKER_DEVICE="podman+"`) 40/40. No code change was
+  needed: csf's `ct status dnat` accept and the device list cover all three; csf never touches the engines' tables.
 - **`CONNLIMIT` and `PORTFLOOD` under load** (`tests/kernel/nft-load.pl`, 25/25 on the test box). `CONNLIMIT`: 45,000
   connections from 15,000 sources admitted in about 2 s, every 4th refused, the set drained 1 s after closing.
   Found and fixed two problems:
@@ -210,7 +214,7 @@ identical before and after.
   `csf_select_backend`, covered by `tests/installer-backend.sh`; only the cPanel and the generic installer have been run for real.
 - **The web UI beyond the pages checked by hand.** It was opened in a browser on the test box and worked; there is
   no automated browser test.
-- **`DOCKER = "1"`** with Docker's own experimental nftables firewall backend, IPv6 (`DOCKER_NETWORK6`) and podman/netavark. Real Docker with the default iptables backend is covered (closed below).
+- **`DOCKER = "1"`** with Docker Swarm, podman over IPv6, libvirt, Kubernetes (not run).
 - **Block lists and Docker's published ports (decision pending).** `csf.deny` and temporary bans (`csf -td`, lfd's
   blocks) are checked in `DENYIN`/`DENYOUT`, reached only from `INPUT`/`OUTPUT`. Traffic to a published port is DNATed
   before routing and takes `FORWARD`, so a banned address still reaches the container (seen with the nft backend in
