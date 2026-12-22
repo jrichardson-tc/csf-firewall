@@ -79,6 +79,22 @@ The `ipset destroy` is what csf has always done on `csf -f`: it removes every ip
 
 Rollback at any point: set `FIREWALL_BACKEND = "iptables"`, `csf -sf`, `csf --switch-flush` (removes the nft tables).
 
+Run on a real cPanel server (AlmaLinux 9, 2026-12-22): two traps not covered above.
+- After the dry run in step 2 the backend was set back to `iptables` while `TESTING` was still `1`. The testing cron
+  job's next `csf -f` (it flushes the configured backend) then flushed the iptables rules: the server had no rules
+  for about 35 minutes, until `TESTING = "0"` and `csf -sf`. Keep `FIREWALL_BACKEND = "nft"` from the moment testing
+  mode is on, and turn testing mode off before any rollback. The user guide now says so.
+- cPanel's chkservd restarts lfd every 5 minutes; lfd refuses to run with `TESTING = "1"` (it kills its own process
+  group, so systemd logs `status=9/KILL`), and each attempt is a chkservd failure, which can send a notification.
+- The testing cron job runs on the clock (`*/5`), so its first `csf -f` came 2 seconds after `csf -sf` and removed the
+  nft tables before the service checks; those checks had tested the iptables rules alone. Redone right after a :55
+  tick, with `nft list tables` before and after the checks.
+- Result: the switch then went as designed (`csf -sf` with both sets active, checks, `csf --switch-flush`,
+  `TESTING = "0"`, `csf -r`, lfd started) and csf runs on nftables on that server: `ip csf` 16,780 lines (including
+  the RFXN blocklist set), `ip6 csf` 195; every `TCP_IN` port checked answers from outside, closed ports stay closed
+  from a host not in csf.allow, outbound IPv4/IPv6 and DNS work, lfd runs. The empty iptables-nft tables
+  (`ip filter`, ...) are left with accept policies, as on the AlmaLinux 10 box.
+
 ## Hosts that run nftables.service
 
 If `nftables.service` is enabled, boot is fine (csf starts after it). `systemctl stop nftables` or

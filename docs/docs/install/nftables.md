@@ -117,6 +117,14 @@ The new rules and the old rules can be loaded at the same time. A packet must pa
    systemctl start lfd
    ```
 
+!!! warning "While testing mode is on"
+
+    Testing mode's cron job runs `csf -f` every `TESTING_INTERVAL` minutes, and `csf -f` flushes the **configured** backend. Once `FIREWALL_BACKEND` is `nft`, that only removes the nftables tables while the iptables rules are still there, so the server stays protected until step 5. Do not set `FIREWALL_BACKEND` back to `iptables` while testing mode is on (for example after the dry run in step 3): the next cron run then flushes the iptables rules and leaves the server open until CSF is restarted. If you need to go back, turn testing mode off first. After step 5, go straight on to step 6.
+
+    The cron job runs on the clock (every 5 minutes by default: :00, :05, ...), not 5 minutes after `csf -sf`. Its first run can come seconds after step 4 and remove the new rules, so what you then check is the old rules alone. Run `nft list tables` right before and after your checks: `ip csf` and `ip6 csf` must be listed. Starting step 4 just after a :00 or :05 mark leaves the most time.
+
+    On cPanel, the service monitor (chkservd) restarts lfd every few minutes, and lfd refuses to run while testing mode is on. Each attempt is logged as a failure and may send a "service failed" notification. Turn off lfd monitoring in **WHM » Service Manager** during the switch, or keep steps 2 to 6 short.
+
 !!! note "ipset"
 
     `csf --switch-flush` runs the same commands as `csf -f` did on iptables, including `ipset destroy` when `LF_IPSET` is on. That removes every ipset on the host, not only CSF's, exactly as `csf -f` has always done.
@@ -306,7 +314,7 @@ What to send when you ask for help: `csf -v`, `nft --version`, `uname -r`, the o
 
 Be aware of what has not been exercised on a real server:
 
-- **AlmaLinux 9 on its own kernel** (5.14). AlmaLinux 9 user space (nft 1.0.9, systemd 252) was tested in a container on a 6.12 kernel: the generic installer, all five real-kernel test suites, `systemctl reload nftables`, stop/start and boot order. The 5.14 kernel itself was not.
+- **AlmaLinux 9 on its own kernel** (5.14): the real-kernel test suites pass on an AlmaLinux 9.7 server, and AlmaLinux 9 user space (nft 1.0.9, systemd 252) was tested in a container on a 6.12 kernel (the generic installer, `systemctl reload nftables`, stop/start and boot order). CSF itself running on the nftables backend on a 5.14 kernel has not been tested yet.
 - The installers for cPanel's siblings (CWP, CyberPanel, DirectAdmin, InterWorx, Vesta): the backend option is wired into all of them and unit-tested, but only the cPanel and the generic installer have been run for real.
 - `DOCKER = "1"` with Docker Swarm, podman over IPv6, libvirt or Kubernetes (Docker with either firewall backend, Docker over IPv6 and podman were tested, see [Docker](#docker)).
 - `CONNLIMIT` and `PORTFLOOD` at the scale of a real attack on a big server: tested with 45,000 connections from 15,000 sources and floods from up to 20,000 sources at 40,000 SYNs/s in a namespace on a 4-CPU test box, IPv4 only. Not tested: millions of sources, line-rate floods, IPv6 at that scale.

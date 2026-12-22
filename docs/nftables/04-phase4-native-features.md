@@ -75,7 +75,7 @@ Design points:
 
 ### Verified with real traffic (AlmaLinux 10.3, kernel 6.12, nft 1.1.5)
 
-`tests/kernel/nft-connlimit-behavior.pl`, run as root on the test box (16 checks, all pass). It builds the
+`tests/kernel/nft-connlimit-behavior.pl`, run as root on the test box (17 checks, all pass; also on AlmaLinux 9's 5.14 kernel). It builds the
 production rules with the real backend in a scratch table (`csftest_cl`) whose only hooked chain has rules for
 `iif lo` and two high test ports, opens real TCP connections over loopback, and deletes the table on exit:
 

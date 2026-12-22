@@ -33,7 +33,7 @@ tree plus only the `ServerCheck.pm` syntax repair), so a fresh checkout needs no
 | `tests/trace/compare.sh` | the iptables backend still issues byte-identical tool calls to the baseline; the nft backend loads one parsed transaction; golden default ruleset; installer-visible behaviour (no iptables binaries, cPanel SMTP, `nftables.service`, `--switch-flush`); lfd's firewall-facing subs | 68 checks | bubblewrap |
 | `tests/installer-backend.sh` | `csf_select_backend` (new install, upgrade, bad value, dry run, `nft` missing), the seven installers call it, `os.pl` alternatives | 17 checks | sh |
 | `tests/kernel/nft-sets-scratch.pl` | set operations on a real kernel | 47 | root, test host |
-| `tests/kernel/nft-connlimit-behavior.pl` | `CONNLIMIT` with real connections (IPv4) | 16 | root, test host |
+| `tests/kernel/nft-connlimit-behavior.pl` | `CONNLIMIT` with real connections (IPv4) | 17 | root, test host |
 | `tests/kernel/nft-phase4-behavior.pl` | FTP helper, `PORTFLOOD`, `PORTKNOCKING`, `--trace` with real traffic (IPv4) | 25 | root, test host |
 | `tests/kernel/nft-ipv6-behavior.pl` (new) | the same four for `table ip6`: EPSV through the helper (with module autoload), `PORTFLOOD`, `PORTKNOCKING`, `CONNLIMIT`, per-source isolation | 23 | root, IPv6 on `lo` |
 | `tests/kernel/nft-scale.pl` (new) | capacity: big sets loaded in one transaction, membership against an independent reference, cost of one change as the table grows, `save()`/`restore()`. Slow (10 min at the default 200,000 lines); only in `run-all.sh` with `CSF_SCALE_TEST=1` | 24 | root, test host, 1 GB free |
@@ -203,13 +203,23 @@ identical before and after.
     run `ExecStop`.
 - **AlmaLinux 9 user space (2026-12-14).** The same container gives AlmaLinux 9 user space (nft 1.0.9, systemd 252, perl
   5.32) on the test box's 6.12 kernel: the five real-kernel suites all pass there (47, 16, 25, 23, 18 checks), the generic
-  installer works, and the reload test passes. The 5.14 kernel of AlmaLinux 9 itself is still untested.
+  installer works, and the reload test passes.
+- **AlmaLinux 9 kernel 5.14: kernel suites (2026-12-21).** On a real AlmaLinux 9.7 cPanel server (kernel
+  5.14.0-611.55.1.el9_7, nft 1.0.9, 2 CPUs, 1.5 GB) `tests/run-all.sh --kernel-only` passes: sets-scratch 47,
+  connlimit-behavior 17, phase4 25, ipv6 23, netns 41 (1 skipped: `nf_nat_ftp` was not loaded), usertable-coexist 18.
+  The host's ruleset (`nft -s list ruleset`) was identical before and after; no scratch table or namespace was left.
+  The first run found one failure, in the test, not in csf: over loopback a refused attempt leaves a `SYN_SENT`
+  conntrack entry (loopback confirms the connection on the way out, before `INPUT` refuses it), and on 5.14 that entry
+  keeps counting against the limit until it expires (120 s; slot still taken after 1, 2, 3, 5 and 10 s, free after
+  125 s); on 6.12 it does not. A client in its own network namespace, as real traffic is, got 2 admitted and 3
+  refused, then exactly one more after closing one, with nothing left in conntrack: the refused SYN of a remote client
+  is never confirmed. The freed-slot check now uses a fresh source address with no refusals behind it (passes on 5.14
+  three times in a row and on 6.12).
 
 ## Still open
 
-- **AlmaLinux 9 on its own kernel** (5.14). User space is covered (above). Features worth checking first on 5.14, where
-  the 6.12 results do not apply: `ct count` in dynamic sets, `ct helper` objects with `l3proto`, interval sets with merged
-  elements, `meta skuid`, `limit rate over`. `tests/run-all.sh --kernel` is the check to run there.
+- **AlmaLinux 9 on its own kernel** (5.14): the kernel suites pass (above). Still to run on the AlmaLinux 9 server:
+  csf itself on the nft backend (installed over csf 14.24 there), the load test, and the Docker and boot-order tests.
 - **The other five installers** (CWP, CyberPanel, DirectAdmin, InterWorx, Vesta) will not be run: no way to test them here. They call the same
   `csf_select_backend`, covered by `tests/installer-backend.sh`; only the cPanel and the generic installer have been run for real.
 - **The web UI beyond the pages checked by hand.** It was opened in a browser on the test box and worked; there is
