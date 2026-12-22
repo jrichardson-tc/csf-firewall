@@ -243,6 +243,18 @@ if grep -q 'nftables rules removed' "$WORK/run/p6_sw_ipt/stdout.txt" && [ "$(gre
 FAKE_IPT_EMPTY=1 "$HERE/run.sh" "$new" p6_sw_irefuse 0 iptables --switch-flush
 if [ "$(cat "$WORK/run/p6_sw_irefuse/exit.txt")" = "exit=1" ] && ! grep -q 'STDIN-BEGIN nft' "$WORK/run/p6_sw_irefuse/tr/trace.txt"; then ok "iptables configured but not loaded: --switch-flush refuses and removes nothing"; else bad "--switch-flush did not refuse (iptables not loaded)"; fi
 
+# csf -v names the firewall backend and says whether its rules are loaded. The check is one list command, the last one
+# issued (on iptables, loading the config already runs iptables --version and the TESTDENY probe, for every command)
+vrun() { local name=$1 mode=$2; shift 2; env "$@" "$HERE/run.sh" "$new" "p6_v_$name" 0 "$mode" -v; }
+vchk() { # <name> <expected Firewall: line> <expected only command>
+    local R=$WORK/run/p6_v_$1 cmds; cmds=$(grep '^CMD' "$R/tr/trace.txt" | sed 's/[][]//g' | tail -n1)
+    if grep -qx "$2" "$R/stdout.txt" && [ "$(tail -n1 "$R/stdout.txt")" = "$2" ] && grep -q '^Channel: ' "$R/stdout.txt" && [ "$cmds" = "CMD $3" ]; then ok "csf -v ($1): \"$2\""
+    else bad "csf -v ($1): expected \"$2\" as the last line and \"$3\" as the last command"; cat "$R/stdout.txt"; echo "$cmds"; fi; }
+vrun nft nft; vchk nft 'Firewall: nftables (rules loaded)' 'nft list chain ip csf LOCALINPUT'
+vrun nft_off nft FAKE_NFT_EMPTY=1; vchk nft_off 'Firewall: nftables (rules not loaded)' 'nft list chain ip csf LOCALINPUT'
+vrun ipt iptables; vchk ipt 'Firewall: iptables (rules loaded)' 'iptables -L LOCALINPUT -n'
+vrun ipt_off iptables FAKE_IPT_EMPTY=1; vchk ipt_off 'Firewall: iptables (rules not loaded)' 'iptables -L LOCALINPUT -n'
+
 # DOCKER=1: with nft, csf's FORWARD chain also accepts DNATed traffic into the Docker devices (Docker's own accept rules
 # are in another table and cannot override csf's drop); DOCKER_DEVICE may list devices; the iptables backend is unchanged
 CONF_SET="DOCKER=1 DOCKER_DEVICE=docker0,br-+" "$HERE/run.sh" "$new" nft_dk 0 nft
