@@ -157,6 +157,7 @@ Everything you configure in `csf.conf`, `csf.allow`, `csf.deny`, `csf.redirect`,
 | `csf -f` | flushes every iptables rule | delete only the two `csf` tables |
 | Other software's rules | removed on every CSF restart | untouched |
 | `csf -l` / `-l6` | per-table listings | the `csf` table of each family |
+| `csf -v` | last line `Firewall: iptables (rules loaded)` | last line `Firewall: nftables (rules loaded)`, or `(rules not loaded)` |
 | Sets (country, blocklists, allow/deny sets) | `ipset` | native nftables sets in the same table |
 | Log prefixes and chain names | | unchanged, so lfd and your log tools see the same lines |
 

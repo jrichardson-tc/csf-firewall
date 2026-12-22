@@ -988,6 +988,23 @@ sub doversion
 									: "${fuchsial}${releaseChannelSingle}${greyd} | ${greyd}Insiders Channel${end}";
 
 	# #
+	#	Firewall backend (FIREWALL_BACKEND) and whether its rules are loaded, using the same
+	#	check as lfd and csf --switch-flush.
+	# #
+
+	my $fwLabel 				= $fw ? $fw->label : "iptables";
+	my $fwState 				= "unknown";
+	if ( $fw )
+	{
+		my $cmd 				= $fw->loaded_cmd;
+		my @out 				= `$cmd 2>&1`;
+		chomp @out;
+		my $state 				= $fw->loaded_state( @out );
+		$fwState 				= ( $state eq "loaded" ) ? "rules loaded" : ( $state eq "locked" ) ? "xtables lock held, state unknown" : "rules not loaded";
+	}
+	my $fwStateColor 			= ( $fwState eq "rules loaded" ) ? $greenl : $yellowl;
+
+	# #
 	#	Output
 	#	
 	#	Strip colors if not using terminal.
@@ -1001,6 +1018,7 @@ sub doversion
 			"v" . sanitize($version) . sanitize($generic),
 			"License: " . sanitize($licenseStatus),
 			"Channel: " . sanitize($releaseChannelSingle),
+			"Firewall: " . sanitize($fwLabel) . " (" . sanitize($fwState) . ")",
 		);
 
 		print join("\n", @lines) . "\n";
@@ -1013,6 +1031,7 @@ sub doversion
 	log_label	( "${greenl}v${version}${bluel}$generic${end}" );
 	log_label	( "${greyd}License: ${licenseStatus}" );
 	log_label	( "${releaseChannel}" );
+	log_label	( "${greyd}Firewall: ${bluel}${fwLabel}${greyd} (${fwStateColor}${fwState}${greyd})${end}" );
 	log_label	( "" );
 
 	return;
