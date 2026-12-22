@@ -132,11 +132,18 @@ ok( "the next ones are refused (tcp reset)", @$bad == 3, "admitted=" . @$ok . " 
 print "      refusal text: $bad->[0]\n" if @$bad;
 
 print "== slots are freed when connections close (concurrent, not cumulative)\n";
-close $_ for splice @$ok, 0, 1;      # free one slot
+# A fresh source with no refused attempts behind it. Over loopback, conntrack confirms a connection on the
+# way out (OUTPUT/POSTROUTING), before INPUT refuses it, so a refused attempt leaves a SYN_SENT entry. On
+# AlmaLinux 9's 5.14 kernel that entry still counts against the limit until it expires (120 s); on 6.12 it
+# does not. A remote client's refused SYN is never confirmed, so it counts on neither (checked on 5.14 with
+# a client in its own network namespace). So this check must not follow refusals from the same source.
+my ( $okf ) = open_n( '127.0.0.61', '127.0.0.1', $PORT_A, $LIM_A );
+ok( "a fresh source gets its $LIM_A connections", @$okf == $LIM_A, "admitted=" . @$okf );
+close $_ for splice @$okf, 0, 1;     # free one slot
 sleep 1;
-my ( $ok2, $bad2 ) = open_n( '127.0.0.1', '127.0.0.1', $PORT_A, 2 );
+my ( $ok2, $bad2 ) = open_n( '127.0.0.61', '127.0.0.1', $PORT_A, 2 );
 ok( 'one freed slot admits exactly one more', @$ok2 == 1 && @$bad2 == 1, "admitted=" . @$ok2 . " refused=" . @$bad2 );
-push @$ok, @$ok2;
+push @$ok, @$okf, @$ok2;
 
 print "== per source address\n";
 my ( $ok3, $bad3 ) = open_n( '127.0.0.2', '127.0.0.1', $PORT_A, $LIM_A + 1 );
