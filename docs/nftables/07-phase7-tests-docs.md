@@ -225,7 +225,7 @@ identical before and after.
   872 MB to 649 MB with all connections held. The host's conntrack and ruleset were untouched; the server's services
   stayed up.
 - **AlmaLinux 9 kernel 5.14: Docker, podman and boot order (2026-12-22).** On the same server, with podman 5.8 installed
-  for the tests (axe's pinned AlmaLinux mirror was down, so it came from repo.almalinux.org), the host tests with the
+  for the tests (the server's pinned AlmaLinux mirror was down, so it came from repo.almalinux.org), the host tests with the
   `almalinux/9-init` image pass: `reload-nftables.sh` 33/33 (reload with the old and new unit, stop/start, boot
   order), `docker-nft.sh` with Docker 29.10 and its iptables firewall backend 40/40, its nftables firewall backend
   40/40, over IPv6 50/50, and podman 5.8 with netavark 40/40. Each container, volume and built image was removed;
