@@ -11,6 +11,8 @@
 #   DOCKER_FW  Docker's own firewall backend: iptables (Docker's default, through iptables-nft) or nftables
 #              (daemon.json "firewall-backend"); docker only
 #   V6         1 adds IPv6 (daemon.json ipv6 + fixed-cidr-v6, csf IPV6=1 and DOCKER_NETWORK6); docker only
+#   TMPDIR     where podman stages the image it builds (default /var/tmp). On cPanel /var/tmp is a 1.4 GB loop device
+#              (securetmp), too small for the docker image: set TMPDIR to a directory on a bigger disk
 #
 #   What it builds: an AlmaLinux image with the engine, nftables, iptables-nft and csf's perl dependencies; a container
 #   booted with real systemd and --privileged (a container engine inside a container needs it) but --network none, so
