@@ -199,7 +199,7 @@ nft add rule ip csf FORWARD oifname "mybridge0" ct state related,established acc
 nft add rule ip csf FORWARD oifname "mybridge0" ct status dnat accept
 ```
 
-What was tested (`tests/host/docker-nft.sh`, a real Docker 29.10 or podman 6.1 in a podman container with its own network namespace): Docker with its default iptables firewall backend (AlmaLinux 9 and 10), Docker with its nftables firewall backend (`"firewall-backend": "nftables"` in `daemon.json`), both also over IPv6 (`"ipv6": true` with `DOCKER_NETWORK6` set to Docker's `fixed-cidr-v6`), and podman with netavark (AlmaLinux 10):
+What was tested (`tests/host/docker-nft.sh`, a real Docker 29.10 or podman (6.1 on AlmaLinux 10, 5.8 on AlmaLinux 9) in a podman container with its own network namespace): Docker with its default iptables firewall backend, Docker with its nftables firewall backend (`"firewall-backend": "nftables"` in `daemon.json`), both also over IPv6 (`"ipv6": true` with `DOCKER_NETWORK6` set to Docker's `fixed-cidr-v6`), and podman with netavark, each on AlmaLinux 10 (kernel 6.12) and on AlmaLinux 9 (kernel 5.14):
 
 - Docker's or netavark's tables are not touched when CSF restarts, stops or starts, and a restart of CSF does not cut a connection that is already open to a published port. Docker (or podman's containers) can be restarted in any order relative to CSF.
 - With `DOCKER = "0"` containers and published ports are blocked (the reason for the setting). With `DOCKER = "1"` and the default device the default bridge works and a user-defined network does not; with `docker0,br-+` both work, over IPv4 and IPv6.
@@ -315,7 +315,6 @@ What to send when you ask for help: `csf -v`, `nft --version`, `uname -r`, the o
 
 Be aware of what has not been exercised on a real server:
 
-- **AlmaLinux 9 on its own kernel** (5.14): CSF runs on the nftables backend on a live AlmaLinux 9.7 cPanel server, and the real-kernel test suites and the load test pass there. Docker and the boot order were tested with AlmaLinux 9 user space (nft 1.0.9, systemd 252) in a container on a 6.12 kernel, not yet on 5.14 itself. Inbound IPv6 on that server was not checked from outside.
 - The installers for cPanel's siblings (CWP, CyberPanel, DirectAdmin, InterWorx, Vesta): the backend option is wired into all of them and unit-tested, but only the cPanel and the generic installer have been run for real.
 - `DOCKER = "1"` with Docker Swarm, podman over IPv6, libvirt or Kubernetes (Docker with either firewall backend, Docker over IPv6 and podman were tested, see [Docker](#docker)).
 - `CONNLIMIT` and `PORTFLOOD` at the scale of a real attack on a big server: tested with 45,000 connections from 15,000 sources and floods from up to 20,000 sources at 40,000 SYNs/s in a namespace on a 4-CPU test box, IPv4 only. Not tested: millions of sources, line-rate floods, IPv6 at that scale.

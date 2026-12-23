@@ -224,12 +224,23 @@ identical before and after.
   short of the 40,000 asked on 2 CPUs) had 0 drops; full sets behave as documented. Memory available went from
   872 MB to 649 MB with all connections held. The host's conntrack and ruleset were untouched; the server's services
   stayed up.
+- **AlmaLinux 9 kernel 5.14: Docker, podman and boot order (2026-12-22).** On the same server, with podman 5.8 installed
+  for the tests (axe's pinned AlmaLinux mirror was down, so it came from repo.almalinux.org), the host tests with the
+  `almalinux/9-init` image pass: `reload-nftables.sh` 33/33 (reload with the old and new unit, stop/start, boot
+  order), `docker-nft.sh` with Docker 29.10 and its iptables firewall backend 40/40, its nftables firewall backend
+  40/40, over IPv6 50/50, and podman 5.8 with netavark 40/40. Each container, volume and built image was removed;
+  the host's ruleset (`nft -s`) was unchanged and its services stayed up. On cPanel, `/tmp` and `/var/tmp` are one
+  1.4 GB loop device (securetmp), too small for podman to commit the Docker image: the Docker runs need `TMPDIR` on
+  a bigger disk.
+- **AlmaLinux 9 kernel 5.14: inbound IPv6 from outside (2026-12-22).** From another server (CentOS 7, its own csf on
+  iptables) to the AlmaLinux 9 server's IPv6 address: 25, 80, 443, 587, 993 and 995 (in `TCP6_IN`) connect, exim
+  answers on 25; 22, 873 and 2703 (not in `TCP6_IN`) time out, and the server logs each as `*TCP6IN Blocked*`. 2087
+  is in `TCP6_IN` and was refused at once: the firewall let it through and cPanel's cpsrvd listens on IPv4 only. MariaDB
+  listens on `[::]:3306` and the ip6 table has no accept for it (3306 itself could not be tried: the client's own csf
+  does not allow it out).
 
 ## Still open
 
-- **AlmaLinux 9 on its own kernel** (5.14): the kernel suites and the load test pass, and csf runs on nftables there
-  (above). Still to run on the AlmaLinux 9 server: the Docker and boot-order tests (need podman installed). Inbound
-  IPv6 was not checked from outside (no IPv6 on the hosts available to test from).
 - **The other five installers** (CWP, CyberPanel, DirectAdmin, InterWorx, Vesta) will not be run: no way to test them here. They call the same
   `csf_select_backend`, covered by `tests/installer-backend.sh`; only the cPanel and the generic installer have been run for real.
 - **The web UI beyond the pages checked by hand.** It was opened in a browser on the test box and worked; there is
