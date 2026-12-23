@@ -22,7 +22,7 @@ CSF can drive the firewall with either **iptables** or **nftables**. This page e
 - A new install can choose the backend with `CSF_BACKEND=nft sh install.sh`.
 - An existing install is switched in four commands without a moment where the server has no firewall (see [Switching an existing server](#switching-an-existing-server)).
 - Your own `csfpre.sh` / `csfpost.sh` hooks that call `iptables` or `ipset` must be rewritten for nftables. CSF warns about every such line.
-- Tested on AlmaLinux 10.3 with cPanel (kernel 6.12, nft 1.1.5). **AlmaLinux 9 has not been tested yet.**
+- Tested on AlmaLinux 10.3 with cPanel (kernel 6.12, nft 1.1.5) and on a live AlmaLinux 9.7 cPanel server (kernel 5.14, nft 1.0.9).
 
 <br />
 
@@ -315,7 +315,7 @@ What to send when you ask for help: `csf -v`, `nft --version`, `uname -r`, the o
 
 Be aware of what has not been exercised on a real server:
 
-- **AlmaLinux 9 on its own kernel** (5.14): the real-kernel test suites pass on an AlmaLinux 9.7 server, and AlmaLinux 9 user space (nft 1.0.9, systemd 252) was tested in a container on a 6.12 kernel (the generic installer, `systemctl reload nftables`, stop/start and boot order). CSF itself running on the nftables backend on a 5.14 kernel has not been tested yet.
+- **AlmaLinux 9 on its own kernel** (5.14): CSF runs on the nftables backend on a live AlmaLinux 9.7 cPanel server, and the real-kernel test suites and the load test pass there. Docker and the boot order were tested with AlmaLinux 9 user space (nft 1.0.9, systemd 252) in a container on a 6.12 kernel, not yet on 5.14 itself. Inbound IPv6 on that server was not checked from outside.
 - The installers for cPanel's siblings (CWP, CyberPanel, DirectAdmin, InterWorx, Vesta): the backend option is wired into all of them and unit-tested, but only the cPanel and the generic installer have been run for real.
 - `DOCKER = "1"` with Docker Swarm, podman over IPv6, libvirt or Kubernetes (Docker with either firewall backend, Docker over IPv6 and podman were tested, see [Docker](#docker)).
 - `CONNLIMIT` and `PORTFLOOD` at the scale of a real attack on a big server: tested with 45,000 connections from 15,000 sources and floods from up to 20,000 sources at 40,000 SYNs/s in a namespace on a 4-CPU test box, IPv4 only. Not tested: millions of sources, line-rate floods, IPv6 at that scale.

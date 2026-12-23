@@ -215,11 +215,21 @@ identical before and after.
   refused, then exactly one more after closing one, with nothing left in conntrack: the refused SYN of a remote client
   is never confirmed. The freed-slot check now uses a fresh source address with no refusals behind it (passes on 5.14
   three times in a row and on 6.12).
+- **AlmaLinux 9 kernel 5.14: csf on nftables and the load test (2026-12-22).** csf from this branch runs on the
+  nftables backend on that server (installed over csf 14.24 and switched; see `06-phase6-install.md`). The load test
+  (`CSF_LOAD_SOURCES=5000 tests/kernel/nft-load.pl`, sized for 1.5 GB) passes 25/25: 15,000 connections from 5,000
+  sources admitted in 0.9 s, every source's 4th refused, the set drained to 0 one second after closing; a flood from
+  1,000 sources at 10,000 SYNs/s let 4.60/s per source through against the 4/s limit (identical to the 6.12 box;
+  the pre-fix `add` form: 7.57/s), a polite source was never refused; 20,000 sources under the rate (34,760 SYNs/s,
+  short of the 40,000 asked on 2 CPUs) had 0 drops; full sets behave as documented. Memory available went from
+  872 MB to 649 MB with all connections held. The host's conntrack and ruleset were untouched; the server's services
+  stayed up.
 
 ## Still open
 
-- **AlmaLinux 9 on its own kernel** (5.14): the kernel suites pass (above). Still to run on the AlmaLinux 9 server:
-  csf itself on the nft backend (installed over csf 14.24 there), the load test, and the Docker and boot-order tests.
+- **AlmaLinux 9 on its own kernel** (5.14): the kernel suites and the load test pass, and csf runs on nftables there
+  (above). Still to run on the AlmaLinux 9 server: the Docker and boot-order tests (need podman installed). Inbound
+  IPv6 was not checked from outside (no IPv6 on the hosts available to test from).
 - **The other five installers** (CWP, CyberPanel, DirectAdmin, InterWorx, Vesta) will not be run: no way to test them here. They call the same
   `csf_select_backend`, covered by `tests/installer-backend.sh`; only the cPanel and the generic installer have been run for real.
 - **The web UI beyond the pages checked by hand.** It was opened in a browser on the test box and worked; there is

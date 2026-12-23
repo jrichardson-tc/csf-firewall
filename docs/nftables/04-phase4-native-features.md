@@ -110,6 +110,8 @@ that were exactly that. Real servers close their sockets; the test now does too.
 - Load (2026-12-16, `tests/kernel/nft-load.pl`): 15,000 sources x 3 held connections (45,000) all admitted in about
   2 s, every source's 4th refused, a new source still limited, the set drained to 0 one second after the
   connections closed.
+- Load on AlmaLinux 9's 5.14 kernel (2026-12-22, 2 CPUs, 1.5 GB, 5,000 sources): the same results, scaled; PORTFLOOD
+  let 4.60/s per flooding source through against 4/s, the same figure as on 6.12.
 
 ## Recent lists: PORTKNOCKING and PORTFLOOD
 
